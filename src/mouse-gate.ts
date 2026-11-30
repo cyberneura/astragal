@@ -19,6 +19,52 @@
 const NONE = "NONE";
 const PROPERTY = "activeProtocol";
 
+/** ホイールの扱いを決めるのに見る、xterm の公開 API の一部 */
+type WheelTerminal = {
+  readonly element?: HTMLElement;
+  readonly buffer: { readonly active: { readonly type: string } };
+  readonly options: { readonly scrollback?: number };
+};
+
+/**
+ * xterm がホイールを上下キーに変換して pty へ送る状態か。マウスレポートが無効で、表示中のバッファに
+ * スクロールバックが無い時 (Terminal.ts の `!this.buffer.hasScrollback`) にそうなる。
+ * Buffer.hasScrollback は「通常バッファ かつ scrollback > 0」と同じ
+ */
+function wheelBecomesKeys(terminal: WheelTerminal): boolean {
+  return terminal.buffer.active.type !== "normal" || !((terminal.options.scrollback ?? 0) > 0);
+}
+
+/**
+ * OFF の間、ホイール (トラックパッドの 2 本指スワイプ) が上下キーとして pty へ送られるのを止める。
+ * open() の後に呼ぶ。戻り値で解除する。
+ *
+ * OFF だと activeProtocol が NONE のままなので、tmux や vim がホイールを要求していても xterm は
+ * 「誰も要求していない」と見て、代替バッファでは上下キーに変換する。xterm 5.3 には
+ * attachCustomWheelEventHandler が無いので、DOM のイベントを xterm より先に止める。
+ *
+ * 端末の要素ではなく親に capture で付ける。xterm のリスナーは端末の要素にバブリングで付いていて、
+ * padding の上ではその要素自身が target になる。target の上で capture のリスナーを先に呼ぶのは
+ * 今の DOM の仕様で、古いエンジンは登録順に呼ぶ (先に登録した xterm が先になる)。親ならどちらでも先に走る
+ */
+export function attachWheelGuard(terminal: WheelTerminal, isEnabled: () => boolean): () => void {
+  const element = terminal.element;
+  const host = element?.parentElement;
+  if (!element || !host) {
+    return () => {};
+  }
+  const onWheel = (ev: WheelEvent): void => {
+    if (isEnabled() || !wheelBecomesKeys(terminal) || !element.contains(ev.target as Node | null)) {
+      return;
+    }
+    // 既定の動作も止める。代替バッファにはスクロールする先が無く、祖先 (ページ) へ連鎖する
+    ev.preventDefault();
+    ev.stopPropagation();
+  };
+  host.addEventListener("wheel", onWheel, { capture: true, passive: false });
+  return () => host.removeEventListener("wheel", onWheel, { capture: true });
+}
+
 type Accessor = { get: () => string; set: (name: string) => void };
 
 /** service の prototype から activeProtocol の getter / setter を探す。無ければ null */
