@@ -26,6 +26,11 @@ and commands to `main`, and does not enable Chrome integration or bypass
 permissions. History selection, remote targets and persistent attachments are not
 exposed in this UI. The upstream parsers retain their history support.
 
+Claude's usage line lists only the windows present in `rate_limit_event`
+(`five_hour`, `seven_day`), so an account without a 5-hour limit shows `7d NN%` alone
+instead of `5h 0% · 7d NN%`. Codex shows the primary and secondary windows the
+app-server reports.
+
 `ChatHost.turnStarted` is an Astragal addition: Claude calls it after the user
 message is written and Codex after `turn/start` succeeds, so the pane can tell a
 message the agent never accepted (safe to re-queue) from a turn that failed later.
