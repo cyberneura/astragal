@@ -157,7 +157,8 @@ and dragging selects a range. Design premises:
   An `activeProtocol` accessor is put on the instance to shadow the prototype's, and every request from the app
   (DECSET 9 / 1000 / 1002 / 1003, DECRST, reset) is remembered. While OFF they are not passed to xterm and it stays NONE;
   when switched back ON the remembered protocol is reinstated. Recheck this when moving to `@xterm/*`.
-  If the shape differs from what is expected, `MouseGate.attach` returns null, warns and does nothing (the button just stops working)
+  If the shape differs from what is expected, `MouseGate.attach` returns null and warns, and mouse reports can no longer be turned off (the toggle then only
+  stops the wheel and Option+click, described below)
 - **Do not switch to passing the mode to xterm first and then resetting it to NONE in `onProtocolChange`.** xterm's own
   listener runs first and `SelectionService.disable()` clears the selection, so with apps that resend the mode, like tmux,
   the selection disappears in the middle of selecting while OFF (pointed out in Codex's review)
@@ -171,12 +172,17 @@ and dragging selects a range. Design premises:
   It is on the terminal's **parent**: xterm listens on `.xterm` itself, which has padding and can be the event target.
   Calling capture listeners first at the target is the current DOM standard; older engines call them in registration
   order there (xterm's first). On the parent it runs first either way. It uses only the public API, so it
-  works even when `MouseGate.attach` returns null (then only this part works: wheel reports an app requested in the
-  normal buffer are not stopped). In the normal buffer the wheel still scrolls the scrollback.
+  works even when `MouseGate.attach` returns null (wheel reports an app requested in the normal buffer are then
+  not stopped). In the normal buffer the wheel still scrolls the scrollback.
   ON is unchanged: programs that do not request the mouse (less, man) still get Up / Down from the wheel.
-  Option+click moving the cursor (`altClickMovesCursor`) is not stopped: it sends Left / Right in the normal buffer, and
-  Up / Down as well in the alternate buffer (`moveToCellSequence` in xterm's `MoveToCell.ts`).
   Replace it with `attachCustomWheelEventHandler` when moving to `@xterm/*`
+- **While OFF, Option+click does not move the cursor** (`applyAltClick` in `mouse-integration.ts` sets xterm's
+  `altClickMovesCursor` to the ON / OFF state on every attached terminal). xterm implements that move by sending
+  arrow keys to the pty: Left / Right, and Up / Down as well in a buffer without scrollback (the alternate buffer;
+  `moveToCellSequence` in xterm's `MoveToCell.ts`), so inside tmux an Option+click on another row moved the shell
+  history. xterm reads the option on every mouseup, so the toggle takes effect at once. It is a public option, so
+  like the wheel guard it works even when `MouseGate.attach` returns null. ON restores `true`, xterm's default;
+  if `startSession` ever sets this option, make ON restore that value instead. Option+drag (column selection) is unaffected
 - There is one state for the whole app, held in memory by Rust (ON after restart). The button, the tray and the View menu
   all go through `mouse_integration::set`, which keeps the check marks in sync and emits `mouse-integration-changed`
   to all windows. small has no button but follows the state
@@ -191,7 +197,10 @@ and dragging selects a range. Design premises:
   or Up / Down as before, and OFF in the normal buffer scrolls the scrollback. Wait for a frame after `open()` before
   dispatching: until the viewport has measured the row height, a pixel-mode wheel divides by 0. The first one counts as
   Infinity lines (the key-conversion loop then never ends) and leaves `_wheelPartialScroll` NaN, after which every
-  pixel-mode wheel sends nothing and the bug looks fixed. Not checked on a real machine
+  pixel-mode wheel sends nothing and the bug looks fixed. The wheel was then confirmed on a real machine
+  (macOS, v1.4.2). Option+click was measured the same way in Chrome (2026-11-30): with the option `true` a click
+  sends `ESC [ D` in the normal buffer and `ESC [ A` / `ESC [ B` (`ESC O A` with DECCKM) in the alternate buffer,
+  and with `false` it sends nothing; not checked on a real machine
 
 ## Inline images (CYBERNEURA-DEV-976)
 
