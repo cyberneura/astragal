@@ -16,14 +16,14 @@ for (const name of ['types', 'index', 'claude', 'codex', 'questions', 'claude-se
 }
 const { createProtocol } = await import(pathToFileURL(path.join(root, 'index.mjs')));
 function setup(agent) {
-  const requests = [], directories = [], errors = [];
+  const requests = [], directories = [], errors = [], usages = [];
   const host = {
     items: [], push(item) { this.items.push(item); }, note(text, level) { if (level === 'error') errors.push(text); },
     write: async payload => { requests.push(payload); return true; },
-    scrollToBottom() {}, setBusy() {}, setReady() {}, setSession() {}, setUsage() {},
+    scrollToBottom() {}, setBusy() {}, setReady() {}, setSession() {}, setUsage(usage) { usages.push(usage); },
     setWorkingDirectory(cwd) { directories.push(cwd); }, setCommands() {}, setModels() {}, clear() {}, restart() {}, interruptFailed() {},
   };
-  return { protocol: createProtocol(agent, host, { resume: null, readClaudeSessions: async () => '' }), host, requests, directories, errors };
+  return { protocol: createProtocol(agent, host, { resume: null, readClaudeSessions: async () => '' }), host, requests, directories, errors, usages };
 }
 async function initialize(c) {
   c.protocol.start();
@@ -57,6 +57,17 @@ test('Claude does not advertise directory following or receive unsupported cwd f
   await c.protocol.send('Continue');
   assert.equal(c.requests.at(-1).type, 'user');
   assert.ok(!('cwd' in c.requests.at(-1)));
+});
+test('Claude usage lists only the windows the CLI reports', () => {
+  // Arrange
+  const c = setup('claude');
+  const event = unifiedWindows => ({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows } });
+  // Act
+  c.protocol.handleMessage(event({ seven_day: { utilization: 0.13 }, seven_day_overage_included: { utilization: 0.21 } }));
+  c.protocol.handleMessage(event({ five_hour: { utilization: 0.25 }, seven_day: { utilization: 0.434 } }));
+  c.protocol.handleMessage(event({}));
+  // Assert
+  assert.deepEqual(c.usages, ['7d 13%', '5h 25% · 7d 43%']);
 });
 
 const commandBlock = '```astragal-terminal\nprintf safe\n```';

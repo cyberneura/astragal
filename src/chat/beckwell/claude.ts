@@ -297,11 +297,12 @@ export function createClaudeProtocol(host: ChatHost, options: ProtocolOptions): 
           handleControlRequest(event);
           break;
         case 'rate_limit_event': {
+          // 5 時間枠が無いアカウントには five_hour が届かない。届いた枠だけを出す (無い枠を 0% と出さない)
           const windows = event.rate_limit_info?.unifiedWindows;
-          if (windows) {
-            const percent = (value: number | undefined) => Math.round((value ?? 0) * 100);
-            host.setUsage(`5h ${percent(windows.five_hour?.utilization)}% · 7d ${percent(windows.seven_day?.utilization)}%`);
-          }
+          const part = (label: string, window: any) =>
+            typeof window?.utilization === 'number' ? `${label} ${Math.round(window.utilization * 100)}%` : null;
+          const parts = [part('5h', windows?.five_hour), part('7d', windows?.seven_day)].filter(Boolean);
+          if (parts.length) host.setUsage(parts.join(' · '));
           break;
         }
         case 'result': {
