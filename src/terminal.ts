@@ -248,7 +248,14 @@ export async function startSession(
   // open() の後でないと xterm がマウスイベントのリスナーを登録していない
   const mouse = attachMouseIntegration(terminal);
 
-  const id = await invoke<number>("create_terminal", { launch: launch ?? null });
+  // 失敗したら、ここまでに登録したものを外す。外さないと、表示されない端末がリンクの購読と
+  // マウス統合の対象に残り続ける
+  const id = await invoke<number>("create_terminal", { launch: launch ?? null }).catch((e: unknown) => {
+    links.dispose();
+    mouse.dispose();
+    terminal.dispose();
+    throw e;
+  });
   const session: Session = {
     id,
     context: new TerminalContext(),

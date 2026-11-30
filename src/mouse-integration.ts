@@ -14,24 +14,40 @@ const CHANGED_EVENT = "mouse-integration-changed";
 
 let enabled = true;
 const gates = new Set<MouseGate>();
+const terminals = new Set<Terminal>();
 let button: HTMLButtonElement | null = null;
+
+/**
+ * Option+クリックで xterm がカーソル移動の矢印キーを pty へ送るのを、OFF の間は止める。
+ * xterm は mouseup のたびにこのオプションを読むので、切り替えはすぐ効く。
+ * ON の時の true は xterm の既定値。startSession でこのオプションを設定するようにしたら、ここも合わせる
+ */
+function applyAltClick(terminal: Terminal): void {
+  terminal.options.altClickMovesCursor = enabled;
+}
 
 /** タブの端末を ON / OFF の対象にする。open() の後に呼ぶ */
 export function attachMouseIntegration(terminal: Terminal): IDisposable {
-  // 公開 API だけで動くので、下の MouseGate が付けられなくても、スクロールバックの無いバッファの
-  // ホイールは止まる (通常バッファでアプリが要求したホイールレポートまでは止められない)
+  // この 2 つは公開 API だけで動くので、下の MouseGate が付けられなくても、スクロールバックの無い
+  // バッファのホイールと Option+クリックは止まる (アプリが要求したマウスレポートまでは止められない)
   const releaseWheel = attachWheelGuard(terminal, () => enabled);
+  applyAltClick(terminal);
+  terminals.add(terminal);
+  const release = (): void => {
+    releaseWheel();
+    terminals.delete(terminal);
+  };
   // xterm の非公開の CoreMouseService。形が想定と違えば MouseGate.attach が null を返す
   const service = (terminal as unknown as { _core?: { coreMouseService?: unknown } })._core?.coreMouseService;
   const gate = MouseGate.attach(service, enabled);
   if (!gate) {
-    console.warn("astragal: mouse integration toggle is unavailable (xterm internals changed)");
-    return { dispose: releaseWheel };
+    console.warn("astragal: mouse reports cannot be turned off (xterm internals changed)");
+    return { dispose: release };
   }
   gates.add(gate);
   return {
     dispose() {
-      releaseWheel();
+      release();
       gates.delete(gate);
       gate.dispose();
     },
@@ -41,6 +57,7 @@ export function attachMouseIntegration(terminal: Terminal): IDisposable {
 function apply(next: boolean): void {
   enabled = next;
   gates.forEach((gate) => gate.setEnabled(next));
+  terminals.forEach(applyAltClick);
   renderButton();
 }
 
