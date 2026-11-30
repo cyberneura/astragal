@@ -29,7 +29,7 @@ menu:
       **universal でもない** — `--target` を渡していないのでホストアーキ 1 つぶんだけ。
     shell: ( cd "$(git rev-parse --show-toplevel)" && npm run tauri build )
 
-  - title: Deploy locally to /Applications
+  - title: Build and install locally
     help: >
       Build, sign, notarize and staple Astragal.app using the cyberneura-notary Keychain
       profile, then replace /Applications/Astragal.app. Does not publish a release.
