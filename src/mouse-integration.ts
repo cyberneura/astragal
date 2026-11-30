@@ -3,12 +3,12 @@
 // 状態はアプリ全体で 1 つで、Rust (`mouse_integration.rs`) が持つ。タブバーのボタン・
 // トレイメニュー・アプリメニュー (macOS の View) のどこから切り替えても、Rust が
 // `mouse-integration-changed` を全ウインドウへ送り、ここで全タブに反映する。
-// マウスレポートの止め方は `mouse-gate.ts`。
+// マウスレポートとホイールの止め方は `mouse-gate.ts`。
 
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { IDisposable, Terminal } from "xterm";
-import { MouseGate } from "./mouse-gate";
+import { attachWheelGuard, MouseGate } from "./mouse-gate";
 
 const CHANGED_EVENT = "mouse-integration-changed";
 
@@ -18,16 +18,20 @@ let button: HTMLButtonElement | null = null;
 
 /** タブの端末を ON / OFF の対象にする。open() の後に呼ぶ */
 export function attachMouseIntegration(terminal: Terminal): IDisposable {
+  // 公開 API だけで動くので、下の MouseGate が付けられなくても、スクロールバックの無いバッファの
+  // ホイールは止まる (通常バッファでアプリが要求したホイールレポートまでは止められない)
+  const releaseWheel = attachWheelGuard(terminal, () => enabled);
   // xterm の非公開の CoreMouseService。形が想定と違えば MouseGate.attach が null を返す
   const service = (terminal as unknown as { _core?: { coreMouseService?: unknown } })._core?.coreMouseService;
   const gate = MouseGate.attach(service, enabled);
   if (!gate) {
     console.warn("astragal: mouse integration toggle is unavailable (xterm internals changed)");
-    return { dispose() {} };
+    return { dispose: releaseWheel };
   }
   gates.add(gate);
   return {
     dispose() {
+      releaseWheel();
       gates.delete(gate);
       gate.dispose();
     },

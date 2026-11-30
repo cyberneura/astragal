@@ -150,7 +150,7 @@ works around this by calling the private `_destroyLinesCache` on every write.
 
 ## Mouse integration ON / OFF (CYBERNEURA-DEV-1262)
 
-When OFF, clicks and drags are not sent to the pty even if vim / tmux and the like request mouse reports,
+When OFF, clicks, drags and the wheel are not sent to the pty even if vim / tmux and the like request mouse reports,
 and dragging selects a range. Design premises:
 
 - **xterm 5 has no public API, so the private `_core.coreMouseService` is used** (`mouse-gate.ts`).
@@ -163,14 +163,35 @@ and dragging selects a range. Design premises:
   the selection disappears in the middle of selecting while OFF (pointed out in Codex's review)
 - Swallowing DECSET in a CSI handler was not adopted either. For sequences mixed with other modes, like
   `\x1b[?1049;1000h`, there is no way to drop only the mouse part and have the rest processed in the same place
+- **While OFF, the wheel is swallowed in a buffer without scrollback** (`attachWheelGuard` in `mouse-gate.ts`).
+  When nobody requests wheel reports, xterm turns the wheel into Up / Down keys in such a buffer (the alternate
+  buffer; `!this.buffer.hasScrollback` in xterm's `Terminal.ts`). Holding the protocol at NONE makes that always the case,
+  so tmux / vim that would have received wheel reports got arrow keys instead (shell history moved inside tmux).
+  xterm 5.3 has no `attachCustomWheelEventHandler`, so a capture-phase, non-passive listener stops the event before xterm.
+  It is on the terminal's **parent**: xterm listens on `.xterm` itself, which has padding and can be the event target.
+  Calling capture listeners first at the target is the current DOM standard; older engines call them in registration
+  order there (xterm's first). On the parent it runs first either way. It uses only the public API, so it
+  works even when `MouseGate.attach` returns null (then only this part works: wheel reports an app requested in the
+  normal buffer are not stopped). In the normal buffer the wheel still scrolls the scrollback.
+  ON is unchanged: programs that do not request the mouse (less, man) still get Up / Down from the wheel.
+  Option+click moving the cursor (`altClickMovesCursor`) is not stopped: it sends Left / Right in the normal buffer, and
+  Up / Down as well in the alternate buffer (`moveToCellSequence` in xterm's `MoveToCell.ts`).
+  Replace it with `attachCustomWheelEventHandler` when moving to `@xterm/*`
 - There is one state for the whole app, held in memory by Rust (ON after restart). The button, the tray and the View menu
   all go through `mouse_integration::set`, which keeps the check marks in sync and emits `mouse-integration-changed`
   to all windows. small has no button but follows the state
 - The ids of the tray and View items are separate (the menu event handler receives events from both, so
   with the same id a single click would toggle twice). The menus have no accelerators
-- `pnpm test:mouse` is a unit test with a fake CoreMouseService. With the real xterm 5.3, in headless
+- `pnpm test:mouse` is a unit test with a fake CoreMouseService and fake elements (the wheel guard: where and how it
+  listens, which events it stops; not DOM propagation itself). With the real xterm 5.3, in headless
   Chromium (it crashes in open() unless web fonts are loaded), we wrote 1002 / 1006 / 1049;1003 and
-  dragged, and confirmed that OFF selects, ON produces SGR mouse reports, and the selection survives the mode being resent while selecting with OFF (2026-11-13). Not checked on a real machine
+  dragged, and confirmed that OFF selects, ON produces SGR mouse reports, and the selection survives the mode being resent while selecting with OFF (2026-11-13).
+  The wheel was measured in Chrome with the real xterm 5.3 and synthetic `WheelEvent`s (2026-11-30): in the alternate buffer
+  OFF sends nothing (on the screen and on the padding) where it sent `ESC [ B` without the guard, ON sends SGR wheel reports
+  or Up / Down as before, and OFF in the normal buffer scrolls the scrollback. Wait for a frame after `open()` before
+  dispatching: until the viewport has measured the row height, a pixel-mode wheel divides by 0. The first one counts as
+  Infinity lines (the key-conversion loop then never ends) and leaves `_wheelPartialScroll` NaN, after which every
+  pixel-mode wheel sends nothing and the bug looks fixed. Not checked on a real machine
 
 ## Inline images (CYBERNEURA-DEV-976)
 

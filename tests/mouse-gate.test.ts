@@ -4,7 +4,7 @@
 // (Terminal.ts → SelectionService.disable()) ところまで再現している。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MouseGate } from "../src/mouse-gate.ts";
+import { attachWheelGuard, MouseGate } from "../src/mouse-gate.ts";
 
 class FakeService {
   private protocol = "NONE";
@@ -103,4 +103,129 @@ test("dispose stops intercepting", () => {
 test("attach refuses services of an unexpected shape", () => {
   assert.equal(MouseGate.attach(undefined, true), null);
   assert.equal(MouseGate.attach({ activeProtocol: "NONE" }, true), null);
+});
+
+// ── attachWheelGuard ─────────────────────────────────────────────────────────
+// DOM の伝播そのもの (親の capture が子のバブリングより先) はここでは再現しない。
+// 「どこに・どのオプションで付けるか」と「どのイベントを止めるか」を検査する。
+
+type WheelListener = (ev: FakeWheel) => void;
+type Registration = { type: string; listener: WheelListener; capture: boolean; passive: boolean | undefined };
+
+class FakeElement {
+  parentElement: FakeElement | null = null;
+  registrations: Registration[] = [];
+  private children: FakeElement[] = [];
+  append(child: FakeElement): FakeElement {
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+  contains(node: FakeElement | null): boolean {
+    return node === this || this.children.some((c) => c.contains(node));
+  }
+  addEventListener(type: string, listener: WheelListener, options: { capture?: boolean; passive?: boolean }): void {
+    this.registrations.push({ type, listener, capture: options.capture === true, passive: options.passive });
+  }
+  removeEventListener(type: string, listener: WheelListener, options: { capture?: boolean }): void {
+    const capture = options.capture === true;
+    this.registrations = this.registrations.filter(
+      (r) => !(r.type === type && r.listener === listener && r.capture === capture),
+    );
+  }
+}
+
+class FakeWheel {
+  prevented = false;
+  stopped = false;
+  readonly target: FakeElement;
+  constructor(target: FakeElement) { this.target = target; }
+  preventDefault(): void { this.prevented = true; }
+  stopPropagation(): void { this.stopped = true; }
+}
+
+/** .terminal-container > .xterm > .xterm-screen と、コンテナ直下の別の要素 */
+function wheelSetup(options: { type?: string; scrollback?: number; enabled?: boolean } = {}) {
+  const container = new FakeElement();
+  const xterm = container.append(new FakeElement());
+  const screen = xterm.append(new FakeElement());
+  const sibling = container.append(new FakeElement());
+  const state = { enabled: options.enabled ?? false, type: options.type ?? "alternate" };
+  const terminal = {
+    element: xterm,
+    buffer: { active: { get type() { return state.type; } } },
+    options: { scrollback: options.scrollback ?? 1000 },
+  };
+  const release = attachWheelGuard(terminal as never, () => state.enabled);
+  const wheel = (target: FakeElement): FakeWheel => {
+    const ev = new FakeWheel(target);
+    container.registrations.forEach((r) => r.listener(ev));
+    return ev;
+  };
+  return { container, xterm, screen, sibling, state, release, wheel };
+}
+
+test("wheel guard listens on the terminal's parent, capturing and non-passive", () => {
+  const { container, xterm } = wheelSetup();
+  assert.deepEqual(
+    container.registrations.map(({ type, capture, passive }) => ({ type, capture, passive })),
+    [{ type: "wheel", capture: true, passive: false }],
+  );
+  assert.equal(xterm.registrations.length, 0);
+});
+
+test("OFF swallows the wheel in the alternate buffer, on the screen and on the terminal's padding", () => {
+  const { screen, xterm, wheel } = wheelSetup({ enabled: false, type: "alternate" });
+  for (const target of [screen, xterm]) {
+    const ev = wheel(target);
+    assert.equal(ev.stopped, true);
+    assert.equal(ev.prevented, true);
+  }
+});
+
+test("ON leaves the wheel to xterm in the alternate buffer", () => {
+  const { screen, wheel } = wheelSetup({ enabled: true, type: "alternate" });
+  const ev = wheel(screen);
+  assert.equal(ev.stopped, false);
+  assert.equal(ev.prevented, false);
+});
+
+test("OFF leaves the wheel to xterm in the normal buffer, so the scrollback still scrolls", () => {
+  const { screen, wheel } = wheelSetup({ enabled: false, type: "normal" });
+  const ev = wheel(screen);
+  assert.equal(ev.stopped, false);
+  assert.equal(ev.prevented, false);
+});
+
+test("OFF swallows the wheel in a normal buffer without scrollback (xterm sends keys there too)", () => {
+  const { screen, wheel } = wheelSetup({ enabled: false, type: "normal", scrollback: 0 });
+  assert.equal(wheel(screen).stopped, true);
+});
+
+test("wheel guard follows the state and the buffer at the time of each event", () => {
+  const { screen, state, wheel } = wheelSetup({ enabled: true, type: "normal" });
+  assert.equal(wheel(screen).stopped, false);
+  state.enabled = false;
+  state.type = "alternate"; // vim を開いた
+  assert.equal(wheel(screen).stopped, true);
+  state.enabled = true;
+  assert.equal(wheel(screen).stopped, false);
+});
+
+test("wheel guard ignores events outside the terminal element", () => {
+  const { sibling, wheel } = wheelSetup({ enabled: false, type: "alternate" });
+  const ev = wheel(sibling);
+  assert.equal(ev.stopped, false);
+  assert.equal(ev.prevented, false);
+});
+
+test("releasing the wheel guard removes the listener", () => {
+  const { container, release } = wheelSetup();
+  release();
+  assert.equal(container.registrations.length, 0);
+});
+
+test("wheel guard does nothing for a terminal that is not opened", () => {
+  const terminal = { element: undefined, buffer: { active: { type: "alternate" } }, options: {} };
+  assert.doesNotThrow(() => attachWheelGuard(terminal, () => false)());
 });

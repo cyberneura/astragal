@@ -27,7 +27,9 @@ Website: https://www.cyberneura.com/app/astragal
 - Mouse integration toggle: the mouse button between `+` and the chat button in the tab
   bar (also View > Mouse Integration on macOS, and the menu bar icon's right-click menu)
   turns mouse reporting on and off. When it is off, programs such as vim or tmux no longer
-  receive clicks and drags, so dragging selects text for copying. Turning it back on
+  receive clicks and drags, so dragging selects text for copying, and the scroll wheel
+  (a two-finger swipe) is no longer sent to them, neither as mouse reports nor as Up / Down
+  keys; it still scrolls the scrollback at the shell prompt. Turning it back on
   restores the mouse mode the program asked for. It applies to every tab and the popover,
   and is on again after the app restarts
 - Cmd+click a URL to open it in the default browser. Holding Cmd underlines the URL
