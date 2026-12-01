@@ -3,10 +3,8 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
-import ts from 'typescript';
 const provider = process.argv[2];
 if (!['claude', 'codex'].includes(provider)) throw new Error('Pass claude or codex');
 const followDirectory = process.argv.includes('--follow-directory');
@@ -15,12 +13,8 @@ const root = await fs.mkdtemp(path.join(os.tmpdir(), 'astragal-agent-test-'));
 let child;
 let deadline;
 try {
-  for (const name of ['types', 'index', 'claude', 'codex', 'questions', 'claude-sessions']) {
-    const source = await fs.readFile(new URL(`../src/chat/beckwell/${name}.ts`, import.meta.url), 'utf8');
-    const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/from '(\.\/[^']+)'/g, "from '$1.mjs'");
-    await fs.writeFile(path.join(root, `${name}.mjs`), js);
-  }
-  const { createProtocol } = await import(pathToFileURL(path.join(root, 'index.mjs')));
+  // エンジン (vendor/beckwell-ai-chat) は TS のまま読む (node --experimental-strip-types)
+  const { createProtocol } = await import('../src/chat/agents.ts');
   const items = [];
   let readyResolve, doneResolve, failed = '', workingDirectory = '';
   const ready = new Promise(r => readyResolve = r);

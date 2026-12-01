@@ -308,9 +308,11 @@ The equivalent of Warp's natural-language command input. Design invariants:
 
 ## Agent chat (main's right pane)
 
-`src/chat/pane.ts` owns the UI and the per-tab conversations, and `src/chat/beckwell/` is a copy of Beckwell's
-shared stream-json / app-server engine and Markdown rendering. The source revision and the
-differences are in `docs/beckwell-chat.md`. Rust's `agent_process.rs` relays the child process and JSON lines,
+`src/chat/pane.ts` owns the UI and the per-tab conversations. The stream-json / app-server engine and Markdown
+rendering come from the shared engine `vendor/beckwell-ai-chat` (git submodule, `cyberneura/beckwell-ai-chat`,
+also used by Beckwell, Kayoiji and Queryfolio); `src/chat/agents.ts` picks the protocol and names the Codex client.
+Run `git submodule update --init` after cloning. Change the engine in its own repository, push it first, then bump
+the submodule here. How Astragal uses it is in `docs/beckwell-chat.md`. Rust's `agent_process.rs` relays the child process and JSON lines,
 and `chat_window.rs` widens and restores the window. It is not created in small.
 
 - `#terminal-pane` on the left of `#workspace` holds the tab bar, summary and terminal, and the chat on the right
