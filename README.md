@@ -192,9 +192,10 @@ Or, with winget:
 winget install Cyberneura.Astragal
 ```
 
-Each release is submitted to [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs)
-automatically, but a version only becomes installable after Microsoft's moderators
-merge it, which takes days. See [docs/winget.md](docs/winget.md).
+Releases are submitted to [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs)
+by hand after they are published, and a version only becomes installable after
+Microsoft's moderators merge it, which takes days. So winget can lag behind the latest
+release. See [docs/winget.md](docs/winget.md).
 
 ### Command line
 
@@ -574,10 +575,9 @@ missing (the tauri CLI would otherwise skip signing or notarizing the app withou
 error).
 
 The Homebrew cask (cyberneura/homebrew-tap) updates itself hourly from the latest
-release, so it can take up to an hour for a new version to show up in `brew`. The
-`winget` job at the end of the workflow opens a pull request to microsoft/winget-pkgs
-for the new version (`.github/workflows/winget.yml`, which needs the `WINGET_TOKEN`
-secret); see [docs/winget.md](docs/winget.md).
+release, so it can take up to an hour for a new version to show up in `brew`. winget is
+not updated by the workflow: after the release is published, run `pnpm winget:submit`
+on a Mac to open the pull request to microsoft/winget-pkgs; see [docs/winget.md](docs/winget.md).
 
 ## Third-party licenses
 

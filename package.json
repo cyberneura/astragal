@@ -10,6 +10,7 @@
     "tauri": "tauri",
     "release": "bash scripts/release.sh",
     "deploy:local": "sh scripts/local-deploy.sh",
+    "winget:submit": "sh scripts/winget-submit.sh",
     "notices": "bash scripts/generate-third-party-notices.sh",
     "test:chat": "node --experimental-strip-types --test tests/chat-context.test.ts tests/chat-queue.test.ts tests/chat-scroll.test.ts tests/chat-protocol.test.mjs",
     "test:mouse": "node --experimental-strip-types --test tests/mouse-gate.test.ts",

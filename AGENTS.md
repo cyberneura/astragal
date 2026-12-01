@@ -472,19 +472,21 @@ The procedure is in "Release" in `README.md`.
 
 ## winget
 
-Distribution is done by `.github/workflows/winget.yml` (Komac's `update`), which is called from the end of release.yml
-and opens a PR to microsoft/winget-pkgs. How it works and the initial registration procedure are in `docs/winget.md`.
-Premises that matter when changing it:
+Submission is manual: after a release is published, `pnpm winget:submit [version]` (`scripts/winget-submit.sh`)
+runs Komac's `update` on the local machine and opens a PR to microsoft/winget-pkgs. How it works and the initial
+registration procedure are in `docs/winget.md`. Premises that matter when changing it:
 
-- `komac new` does not work in CI (the interactive prompts such as InstallModes / UpgradeBehavior cannot be filled in with flags).
+- **Do not move it back into CI.** Opening a PR on microsoft/winget-pkgs (a repository we do not own) needs a classic PAT:
+  fine-grained tokens cannot do it (Komac's README, russellbanks/Komac#310; wingetcreate has the same requirement), and
+  the cyberneura org rejects classic PATs (`` `cyberneura` forbids access via a personal access token (classic) ``).
+  The script passes `gh auth token` (an OAuth App token, which the org accepts) as `GITHUB_TOKEN`. It expires in hours and
+  gh refreshes it, so it cannot be stored as a secret. The user chose manual submission over allowing classic PATs in the org
+- `komac new` cannot fill in its interactive prompts (InstallModes / UpgradeBehavior) with flags.
   The initial registration is a hand-written manifest. `update` is only for existing packages
 - The fork is under the org (`cyberneura/winget-pkgs`). By default Komac looks for a fork owned by the token's owner, so
-  `KOMAC_FORK_OWNER` is required. The token is passed in the `GITHUB_TOKEN` environment variable, but for the winget operations
-  put in the classic PAT `WINGET_TOKEN`, not this repository's `github.token`
-- It is not triggered by `on: release` (events from release.yml publishing with `github.token` do not trigger other
-  workflows). It is chained from release.yml via `workflow_call`
-- With `CI=true`, Komac skips checking for an existing PR and opens a second one. Duplicates are stopped by a
-  guard in winget.yml
+  `KOMAC_FORK_OWNER` is required
+- Before calling Komac, the script stops if the version is already in winget-pkgs or a PR for it is open
+  (`CI=true` Komac skips its own check and opens a second PR)
 - The NSIS stub is 32-bit, so `komac analyse` says x86. `update` prefers the `x64` in the URL,
   so there is no real harm, but when writing by hand set it to `x64` yourself
 
