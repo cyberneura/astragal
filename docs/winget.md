@@ -10,39 +10,45 @@ a silent install in a sandbox) before a moderator merges it. The package identif
 winget install Cyberneura.Astragal
 ```
 
-## What is set up
+## Submitting a version
+
+Submission is done by hand from a Mac, after the version's Release is published:
+
+```shell
+brew install komac   # once
+pnpm winget:submit         # the version in src-tauri/tauri.conf.json
+pnpm winget:submit 1.4.3   # or a given version
+```
 
 | Piece | Where |
 |---|---|
 | Fork of `microsoft/winget-pkgs` | `cyberneura/winget-pkgs` |
-| Classic PAT (`public_repo`) of an account that can push to that fork | repository secret `WINGET_TOKEN` |
-| Submission workflow | `.github/workflows/winget.yml` |
-| Hook that runs it after each release | the `winget` job at the end of `release.yml` |
+| Token | `gh auth token` of the logged-in `gh` account (must be able to push to the fork) |
+| Script | `scripts/winget-submit.sh` |
 
-`winget.yml` downloads a pinned [Komac](https://github.com/russellbanks/Komac) binary
-(version and SHA-256 are in the workflow's `env`), syncs the fork, and runs
+The script finds the NSIS installer in the Release, syncs the fork, and runs
 `komac update Cyberneura.Astragal --version <v> --urls <installer> --submit`. Komac
-downloads the NSIS installer, fills in the SHA-256 and the installer metadata, pushes a
-branch to the fork and opens the pull request. Every release therefore ends with a
-winget-pkgs pull request opened by the owner of `WINGET_TOKEN`.
+downloads the installer, fills in the SHA-256 and the installer metadata, pushes a branch
+to the fork and opens the pull request. Before that, it stops if the version is already in
+winget-pkgs or a pull request for it is open.
 
-Before submitting, the workflow checks that the package already exists in winget-pkgs,
-that the version is not there yet, and that no pull request for it is open. In each of
-those cases it stops with a notice instead of failing, so a release run stays green while
-the first submission is waiting for a moderator.
+Komac leaves one branch per version in the fork. Run `komac cleanup --only-merged` now and then to
+delete the merged ones (with the same `GITHUB_TOKEN` and `KOMAC_FORK_OWNER=cyberneura`).
 
-## Submitting a version by hand
+### Why it is not automated
 
-Run the `winget` workflow from the Actions tab (or `gh workflow run winget.yml -f
-version=0.7.1`). The version's Release must already be published. This is the way to
-catch up on versions released while the package was not in winget-pkgs yet, or to retry
-after a validation failure that was fixed on the winget-pkgs side.
+Opening a pull request on `microsoft/winget-pkgs`, a repository we do not own, needs a
+classic personal access token: fine-grained tokens cannot do it (see Komac's README and
+russellbanks/Komac#310; Microsoft's wingetcreate has the same requirement). The cyberneura
+organization does not allow classic tokens, and allowing them for the whole organization
+was judged worse than one manual step per release. The OAuth token that `gh` uses is
+accepted, but it expires within hours, so it cannot be stored as a CI secret.
 
 ## The first submission
 
 Komac's `update` only works for packages that are already in winget-pkgs, and
 `komac new` asks interactive questions (install modes, upgrade behavior, commands, ...)
-that have no command line flags, so it cannot run in CI. The first version was submitted
+that have no command line flags, so it cannot be scripted. The first version was submitted
 by writing the three manifests by hand and opening the pull request from a local
 checkout of the fork. If the package ever has to be created again (a new identifier,
 for example), the same steps apply:
@@ -57,7 +63,7 @@ for example), the same steps apply:
    `cyberneura/winget-pkgs` and open a pull request to `microsoft/winget-pkgs` titled
    `New package: Cyberneura.Astragal version <version>`.
 3. Answer the validation bot if it asks for changes. Once the pull request is merged,
-   `winget.yml` handles every later version.
+   `pnpm winget:submit` handles every later version.
 
 Things the manifests depend on:
 
