@@ -164,8 +164,9 @@ agent_chat:
   auto_paste: true           # paste only; never execute
 ```
 
-The vendored source and update procedure are documented in
-[Beckwell chat engine](docs/beckwell-chat.md).
+The chat engine is the shared [beckwell-ai-chat](https://github.com/cyberneura/beckwell-ai-chat)
+(git submodule at `vendor/beckwell-ai-chat`; run `git submodule update --init` after cloning).
+How Astragal uses it is documented in [Beckwell chat engine](docs/beckwell-chat.md).
 
 ## Install
 

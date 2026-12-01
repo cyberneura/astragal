@@ -1,41 +1,41 @@
 # Beckwell chat engine
 
-Astragal vendors the local chat protocol engine from Cyberneura's Beckwell,
-revision `d9c5c3456cd1bf3fdedb7f050a28e6cc33560983` (Beckwell 0.37.0).
-Beckwell declares the MIT license in its README and package.json. The source is
-copied into this repository so building Astragal does not require access to the
-Beckwell repository.
+Astragal's agent chat uses the shared chat engine
+[cyberneura/beckwell-ai-chat](https://github.com/cyberneura/beckwell-ai-chat) (MIT), which started as
+Beckwell's chat code. It is a git submodule at `vendor/beckwell-ai-chat`; run
+`git submodule update --init` after cloning. Beckwell, Kayoiji and Queryfolio use the same engine.
 
-- `src/chat/beckwell/`: Claude stream-json, Codex app-server JSON-RPC, common chat
+- `vendor/beckwell-ai-chat/src/`: Claude stream-json, Codex app-server JSON-RPC, common chat
   items, questions, history decoding, sanitized Markdown and code copying.
+- `src/chat/agents.ts`: picks the Claude or Codex protocol and makes Codex identify the client as
+  Astragal (`ProtocolOptions.clientInfo`).
 - `src-tauri/src/agent_process.rs`: adapted process supervision, JSON pipe relay,
-  generation IDs, graceful termination and exit cleanup.
+  generation IDs, graceful termination and exit cleanup. Not part of the engine.
 - `src/chat/pane.ts`: Astragal's DOM renderer and terminal integration. Beckwell's
   Svelte UI is not required. Tool approvals, questions, reasoning, streaming text,
-  Markdown and usage information use its common chat items.
+  Markdown and usage information use the engine's common chat items. The engine mutates
+  `ChatHost.items` in place; the pane re-renders after `push`, the other `ChatHost` calls and
+  `handleMessage`.
 
-Local adaptations: Codex identifies the client as Astragal and advertises working
-directory support through `ChatProtocol.supportsWorkingDirectory`. Its `send`
-accepts an optional `cwd`, sent with `turn/start` on the existing thread; the host
-directory is updated only when that request succeeds. This uses the installed
-app-server's `TurnStartParams.cwd` override for the current and subsequent turns.
-Claude does not advertise runtime directory changes and does not mark the
+Engine features Astragal relies on: Codex advertises working directory support through
+`ChatProtocol.supportsWorkingDirectory`. Its `send` accepts an optional `cwd`, sent with
+`turn/start` on the existing thread; the host directory is updated only when that request
+succeeds. Claude does not advertise runtime directory changes and does not mark the
 connection ready if initialization cannot be written. The Rust launcher
 supports local agents only, uses Astragal's configured login shell, scopes events
 and commands to `main`, and does not enable Chrome integration or bypass
 permissions. History selection, remote targets and persistent attachments are not
-exposed in this UI. The upstream parsers retain their history support.
+exposed in this UI.
 
 Claude's usage line lists only the windows present in `rate_limit_event`
-(`five_hour`, `seven_day`), so an account without a 5-hour limit shows `7d NN%` alone
-instead of `5h 0% · 7d NN%`. Codex shows the primary and secondary windows the
+(`five_hour`, `seven_day`). Codex shows the primary and secondary windows the
 app-server reports.
 
-`ChatHost.turnStarted` is an Astragal addition: Claude calls it after the user
-message is written and Codex after `turn/start` succeeds, so the pane can tell a
-message the agent never accepted (safe to re-queue) from a turn that failed later.
+`ChatHost.turnStarted`: Claude calls it after the user message is written and Codex after
+`turn/start` succeeds, so the pane can tell a message the agent never accepted (safe to
+re-queue) from a turn that failed later.
 
-Result items additionally expose `finalText` for terminal writeback. Claude uses
+Result items expose `finalText` for terminal writeback. Claude uses
 the successful result's text. Codex excludes commentary/partial-answer phases and
 uses the last completed answer; when phase is absent, later tool/reasoning activity
 invalidates that candidate. The pane records approval/question decisions before
@@ -50,9 +50,10 @@ The pane renders the queue with DOM instead of Beckwell's `MessageQueue.svelte`
 and keeps the same rules: queue while busy, hold after Stop / New chat, resume
 with Resume or a direct send, and drop messages that were emptied.
 
-When updating the vendored files, preserve these adaptations, run `pnpm test:chat`
-and `pnpm build`, and exercise both providers. The optional live tests
-`node tests/agent-smoke.mjs claude` and `node tests/agent-smoke.mjs codex` send a
+When bumping the submodule, run `pnpm test:chat` and `pnpm build`, and exercise both
+providers. The engine's own tests run in its repository. The optional live tests
+`node --experimental-strip-types tests/agent-smoke.mjs claude` and
+`node --experimental-strip-types tests/agent-smoke.mjs codex` send a
 synthetic connectivity request using the installed CLI's login. They require
 normal access to the login credentials and network. They do not send repository
 or terminal contents.

@@ -1,20 +1,11 @@
 import { strict as assert } from 'node:assert';
-import { test, after } from 'node:test';
+import { test } from 'node:test';
 import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import vm from 'node:vm';
 
-const root = await fs.mkdtemp(path.join(os.tmpdir(), 'astragal-protocol-'));
-after(() => fs.rm(root, { recursive: true, force: true }));
-for (const name of ['types', 'index', 'claude', 'codex', 'questions', 'claude-sessions']) {
-  const source = await fs.readFile(new URL(`../src/chat/beckwell/${name}.ts`, import.meta.url), 'utf8');
-  const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/from '(\.\/[^']+)'/g, "from '$1.mjs'");
-  await fs.writeFile(path.join(root, `${name}.mjs`), js);
-}
-const { createProtocol } = await import(pathToFileURL(path.join(root, 'index.mjs')));
+// エンジン (vendor/beckwell-ai-chat) は TS のまま読む (node --experimental-strip-types)
+const { createProtocol } = await import('../src/chat/agents.ts');
 function setup(agent) {
   const requests = [], directories = [], errors = [], usages = [];
   const host = {
@@ -119,7 +110,7 @@ function paneFixture(invoke) {
     exports: module.exports, queueMicrotask, setTimeout, requestAnimationFrame() {},
     require(name) {
       if (name === '@tauri-apps/api/core') return { invoke };
-      if (name === './beckwell') return { createProtocol };
+      if (name === './agents.ts') return { createProtocol };
       if (name === './context') return contextModule.exports;
       if (name === './queue') return queueModule.exports;
       return {};
