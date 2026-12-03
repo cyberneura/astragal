@@ -2754,9 +2754,10 @@ mod tests {
             window.mods,
             Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER
         );
+        assert_eq!(small.key, Code::KeyA);
         assert_eq!(
             small.mods,
-            Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::ALT | Modifiers::SUPER
+            Modifiers::SHIFT | Modifiers::ALT | Modifiers::SUPER
         );
     }
 
