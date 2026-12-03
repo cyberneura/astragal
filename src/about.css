@@ -29,7 +29,7 @@
   color: #9a9a9a;
 }
 
-/* ビルド日時 (UTC)。バージョンの下に小さく */
+/* ビルド日時 (ローカル時刻)。バージョンの下に小さく */
 #about-build-date {
   margin-top: 2px;
   font-size: 12px;

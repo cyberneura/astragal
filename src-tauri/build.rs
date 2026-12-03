@@ -1,22 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
-    // About に出すビルド日時 (CYBERNEURA-DEV-1214、beckwell の CYBERNEURA-DEV-1143 と同じ)。UTC で埋め込む。
-    // SOURCE_DATE_EPOCH があればそれを使う (再現可能なビルドの慣習)
-    let epoch = std::env::var("SOURCE_DATE_EPOCH")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0)
-        });
-    println!("cargo:rustc-env=ASTRAGAL_BUILD_DATE={}", format_utc(epoch));
-    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
-    // tauri-build は設定ファイルなどにだけ rerun-if-changed を出すので、そのままだとソースだけを
-    // 変えたビルドで build.rs が再実行されず、古い日時が残る。存在しないパスを指定して毎回実行させる
-    println!("cargo:rerun-if-changed=build-date.always-rerun");
+    emit_build_time();
 
     // panic.log に書く版 (`crash_log.rs`)。version の正本は tauri.conf.json で、Cargo.toml の version は上げていない
     println!("cargo:rerun-if-changed=tauri.conf.json");
@@ -35,24 +20,32 @@ fn main() {
     tauri_build::build()
 }
 
-// Unix 時刻を "YYYY-MM-DD HH:MM UTC" にする (日付の計算は Howard Hinnant の civil_from_days)
-fn format_utc(epoch: u64) -> String {
-    let days = (epoch / 86_400) as i64;
-    let seconds = epoch % 86_400;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        seconds / 3_600,
-        seconds % 3_600 / 60
-    )
+/// Embeds the time of the build as `ASTRAGAL_BUILT_AT` (seconds since 1970, UTC) for the About window
+/// (CYBERNEURA-DEV-1458). It is a number, not a formatted string, so that the window can show it in the time zone
+/// of the machine it runs on: releases are built by GitHub Actions in UTC.
+fn emit_build_time() {
+    /// 9999-12-31 23:59:59 UTC. A later time does not fit the four-digit year the window shows, and far later
+    /// ones make the page's `Date` / `Intl` throw.
+    const LATEST_SHOWABLE: u64 = 253_402_300_799;
+    // The convention of reproducible builds: when it is set, it stands for the time of the build.
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let built_at = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        // A value the window cannot show is ignored, as an unparsable one is: the clock is used instead.
+        .filter(|&value| value <= LATEST_SHOWABLE)
+        .unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs())
+        });
+    println!("cargo:rustc-env=ASTRAGAL_BUILT_AT={built_at}");
+    // tauri-build only emits rerun-if-changed for its config files, so a build that only changed the sources would
+    // keep an old time. Watching a path that never exists runs this script on every release build. Development
+    // builds leave it out so that they are not recompiled every time; their time can be old.
+    if std::env::var("PROFILE").is_ok_and(|profile| profile == "release") {
+        println!("cargo:rerun-if-changed=rerun-on-every-release-build");
+    }
 }
 
 // tauri.conf.json のトップレベルの "version" (build-dependencies に JSON のパーサーを足さずに読む)

@@ -192,6 +192,9 @@ jobs:
       - name: Test the next-command suggestion checks
         run: pnpm test:command-suggest
 
+      - name: Test the build time line of the About window
+        run: pnpm test:about
+
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
