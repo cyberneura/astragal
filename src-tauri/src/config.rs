@@ -95,7 +95,7 @@ pub(crate) const CONFIG_TEMPLATE: &str = r##"# Astragal config file
 # On Windows, Command / Super is the Windows key.
 # hotkeys:
 #   window: "Control+Option+Command+A"
-#   small_window: "Control+Shift+Option+Command+A"
+#   small_window: "Shift+Option+Command+A"
 
 # window:
 #   main:
@@ -460,7 +460,7 @@ impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
             window: Some("Control+Option+Command+A".to_string()),
-            small_window: Some("Control+Shift+Option+Command+A".to_string()),
+            small_window: Some("Shift+Option+Command+A".to_string()),
         }
     }
 }

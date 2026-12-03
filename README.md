@@ -286,7 +286,7 @@ terminal:
 # Global hotkeys. Set an empty string to disable one.
 hotkeys:
   window: "Control+Option+Command+A"
-  small_window: "Control+Shift+Option+Command+A"
+  small_window: "Shift+Option+Command+A"
 
 window:
   main:
