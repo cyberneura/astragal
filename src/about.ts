@@ -1,12 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { builtLine } from "./built";
 
 interface AppInfo {
   name: string;
   version: string;
-  /** ビルド日時 (UTC、"YYYY-MM-DD HH:MM UTC") */
-  build_date: string;
+  /** ビルド日時 (Unix 秒、UTC)。ローカル時刻にして出す */
+  built_at: number;
+  /** その日時でのタイムゾーン略称 (tzdata の tm_zone)。Windows では null */
+  zone: string | null;
   description: string;
   repository_url: string;
   vendor_name: string;
@@ -31,7 +34,6 @@ function bindExternalLink(anchor: HTMLAnchorElement, url: string): void {
 function render(info: AppInfo): void {
   document.getElementById("about-name")!.textContent = info.name;
   document.getElementById("about-version")!.textContent = `Version ${info.version}`;
-  document.getElementById("about-build-date")!.textContent = info.build_date;
   document.getElementById("about-description")!.textContent = info.description;
   bindExternalLink(
     document.getElementById("about-repository") as HTMLAnchorElement,
@@ -42,6 +44,15 @@ function render(info: AppInfo): void {
   bindExternalLink(vendor, info.vendor_url);
   document.getElementById("about-copyright")!.textContent =
     `© ${new Date().getFullYear()} ${info.vendor_name}`;
+  // 最後に埋める。日時を出せなくても (Intl が投げても) 他の項目は出ているように
+  try {
+    document.getElementById("about-build-date")!.textContent = builtLine(
+      new Date(info.built_at * 1000),
+      info.zone,
+    );
+  } catch (e) {
+    console.error("astragal: could not show the build time", e);
+  }
 }
 
 window.addEventListener("load", async () => {

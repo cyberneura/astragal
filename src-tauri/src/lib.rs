@@ -1,3 +1,4 @@
+mod about;
 mod agent_process;
 mod ai;
 mod chat_window;
@@ -1235,25 +1236,26 @@ fn show_window(app: AppHandle) -> Result<(), String> {
 struct AppInfo {
     name: String,
     version: String,
-    /// ビルド日時 (UTC、"YYYY-MM-DD HH:MM UTC")。build.rs が埋め込む
-    build_date: &'static str,
+    /// ビルド日時 (Unix 秒、UTC)。build.rs が埋め込み、ページがローカル時刻で出す
+    built_at: i64,
+    /// その日時でのローカルのタイムゾーン略称 (`JST` 等)。OS が持たない時 (Windows) は None
+    zone: Option<String>,
     description: &'static str,
     repository_url: &'static str,
     vendor_name: &'static str,
     vendor_url: &'static str,
 }
 
-/// ビルド日時 (UTC)。build.rs が `ASTRAGAL_BUILD_DATE` として埋め込む (CYBERNEURA-DEV-1214)
-const BUILD_DATE: &str = env!("ASTRAGAL_BUILD_DATE");
-
 /// About ウインドウに出す情報。version は tauri.conf.json のものが入る。
 #[tauri::command]
 fn app_info(app: AppHandle) -> AppInfo {
     let info = app.package_info();
+    let built_at = about::built_at();
     AppInfo {
         name: info.name.clone(),
         version: info.version.to_string(),
-        build_date: BUILD_DATE,
+        built_at,
+        zone: about::zone_abbreviation(built_at),
         description: "A compact, lightweight terminal app for macOS and Windows. \
             It lives in the menu bar (the notification area on Windows), with a tabbed \
             main window and a small popover terminal that opens from the tray icon.",

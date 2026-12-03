@@ -32,7 +32,7 @@ Code comments are still in Japanese at the moment. cyberneura's other public rep
 | `src/mouse-integration.ts` / `src/mouse-gate.ts` / `src-tauri/src/mouse_integration.rs` | Mouse integration ON / OFF (tab bar button, View menu, tray menu / the gatekeeper that stops xterm's mouse reports / app-wide state and menu check marks) |
 | `src/search.ts` | The Cmd+F search bar (xterm-addon-search). One per window; it searches the active tab |
 | `src/main.ts` / `src/small.ts` | Entry points for the main window / the popover |
-| `src/about.ts` | The window opened from About in the tray menu. Shows the build date (UTC) below the version (`build_date` from `app_info`) |
+| `src/about.ts` / `src/built.ts` / `src-tauri/src/about.rs` | The window opened from About in the tray menu. Shows the build time in local time below the version (`built_at` / `zone` from `app_info`; the line is formatted in `built.ts`) |
 | `src/settings.ts` / `src/settings-fields.ts` / `src-tauri/src/settings.rs` | The Settings window (form, pure helpers / reading, writing and validating the settings file) |
 | `src/licenses.ts` | The window opened from Third-Party Licenses in the tray menu (shows `THIRD-PARTY-NOTICES.txt`) |
 | `src-tauri/src/crash_log.rs` | Recording why the app crashed. Writes to `panic.log` from a panic hook, and on macOS installs the exception guard below |
@@ -43,13 +43,27 @@ There are two resident windows: `main` (with tabs) and `small` (the popover that
 the menu bar icon). They behave differently, so do not fix only one of them and call it done. `about` / `licenses` / `settings` are created every time they are opened
 and destroyed when closed.
 
-## Showing the build date (src-tauri/build.rs)
+## Showing the build time (src-tauri/build.rs)
 
-The line below the version in the About window shows the build date (UTC)
-(CYBERNEURA-DEV-1214; built the same way as beckwell's CYBERNEURA-DEV-1143). `build.rs` embeds `ASTRAGAL_BUILD_DATE`
-(`YYYY-MM-DD HH:MM UTC`, or `SOURCE_DATE_EPOCH` if set), and `BUILD_DATE` in `lib.rs` reads it.
-tauri-build only emits `rerun-if-changed` for the config files, so a `rerun-if-changed` on a nonexistent path makes
-build.rs run every time (so that a build that changed only sources does not keep a stale date).
+The About window shows two lines, `Version N.N.N` and below it `(YYYY-mm-dd HH:MM <zone>)`, the build time in the
+**local time zone of the machine showing it** (CYBERNEURA-DEV-1458; the format shared by all the desktop apps, with
+cyberneura/flintkey as the reference). Releases are built by GitHub Actions in UTC, so the build machine's local
+time must not be embedded.
+
+- `build.rs` embeds `ASTRAGAL_BUILT_AT`, the build time in seconds since 1970 (UTC; `SOURCE_DATE_EPOCH` if set).
+  Do not embed a formatted string: it could no longer be converted to local time. `about::built_at` reads it.
+  On release builds a `rerun-if-changed` on a nonexistent path makes build.rs run every time (tauri-build only
+  emits `rerun-if-changed` for the config files, so a build that changed only sources would keep a stale time).
+  Development builds leave it out so that they are not recompiled every time; their time can be old.
+- The zone abbreviation comes from Rust: `about::zone_abbreviation` calls `localtime_r` at the build time and reads
+  `tm_zone` from the system's tzdata (`JST`, `PDT`, `+04` where the zone has no letters). **Do not switch it to
+  `Intl`**: `Intl.DateTimeFormat(undefined, { timeZoneName: "short" })` depends on the display language, and an
+  English-language Mac in Tokyo gets `GMT+9` from it.
+- Windows has no abbreviations, so `zone` is `None` there and `builtLine` falls back to the WebView's `Intl` name
+  (`GMT+9` unless the display language has an abbreviation).
+- The date and time themselves are built in the page from `Date`'s local getters (`builtLine` in `src/built.ts`,
+  tested by `pnpm test:about` with dates made from local values, since CI runs in UTC).
+
 About in the macOS app menu also opens the same About window as the tray, not the standard panel (`APP_MENU_ABOUT_ID`).
 The standard panel's version line is a single line "Version <ApplicationVersion> (<Version>)", and muda's `AboutMetadata` passes
 `version` outside the parentheses (ApplicationVersion) and `short_version` inside them (Version).

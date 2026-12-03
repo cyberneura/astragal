@@ -1,7 +1,7 @@
 {
   "name": "astragal",
   "private": true,
-  "version": "1.4.4",
+  "version": "1.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,7 +15,8 @@
     "test:chat": "node --experimental-strip-types --test tests/chat-context.test.ts tests/chat-queue.test.ts tests/chat-scroll.test.ts tests/chat-protocol.test.mjs",
     "test:mouse": "node --experimental-strip-types --test tests/mouse-gate.test.ts",
     "test:settings": "node --experimental-strip-types --test tests/settings-fields.test.ts",
-    "test:command-suggest": "node --experimental-strip-types --test tests/command-suggest.test.ts"
+    "test:command-suggest": "node --experimental-strip-types --test tests/command-suggest.test.ts",
+    "test:about": "node --experimental-strip-types --test tests/built.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
