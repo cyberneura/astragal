@@ -10,7 +10,8 @@ import { placeTooltip } from "./tab-tooltip-position.ts";
 //   tab bar's overflow does not clip it)
 // - Appears SHOW_DELAY_MS after the pointer rests on a tab. Moving to another tab while it is
 //   shown switches at once, like native tooltips do
-// - Hidden on mouseleave, on a click (the tab is being used, not read), on scrolling the tab bar,
+// - Hidden on mouseleave, on a click (the tab is being used, not read), on scrolling the tab bar
+//   (or anything containing it; other panes scrolling does not count),
 //   when the window loses focus, and when the tab is closed (a removed element gets no mouseleave)
 // - The text is read when shown, and again when the summary changes while it is shown
 
@@ -133,6 +134,13 @@ function ensureBubble(): HTMLDivElement {
   return bubble;
 }
 
+function onScroll(event: Event): void {
+  const target = event.target;
+  if (!anchor || target === document || (target instanceof Node && target.contains(anchor))) {
+    hideTabTooltip();
+  }
+}
+
 function addGlobalListeners(): void {
   if (globalListenersAdded) {
     return;
@@ -141,7 +149,8 @@ function addGlobalListeners(): void {
   window.addEventListener("blur", hideTabTooltip);
   window.addEventListener("resize", hideTabTooltip);
   // The tab bar scrolls sideways; the bubble would be left pointing at nothing. scroll does not
-  // bubble, but capture on document sees every element's
-  document.addEventListener("scroll", hideTabTooltip, { capture: true, passive: true });
+  // bubble, but capture on document sees every element's. Only scrolling that moves the tab counts:
+  // the terminal and a streaming chat log scroll all the time while a summary is being read.
+  document.addEventListener("scroll", onScroll, { capture: true, passive: true });
   document.addEventListener("keydown", hideTabTooltip, { capture: true });
 }
