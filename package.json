@@ -1,7 +1,7 @@
 {
   "name": "astragal",
   "private": true,
-  "version": "1.5.1",
+  "version": "1.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -16,7 +16,8 @@
     "test:mouse": "node --experimental-strip-types --test tests/mouse-gate.test.ts",
     "test:settings": "node --experimental-strip-types --test tests/settings-fields.test.ts",
     "test:command-suggest": "node --experimental-strip-types --test tests/command-suggest.test.ts",
-    "test:about": "node --experimental-strip-types --test tests/built.test.ts"
+    "test:about": "node --experimental-strip-types --test tests/built.test.ts",
+    "test:tooltip": "node --experimental-strip-types --test tests/tab-tooltip.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

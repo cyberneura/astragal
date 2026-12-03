@@ -399,7 +399,8 @@ ai:
 Astragal can name each tab after what you are doing in it ("API server", "cargo test")
 and write a one- or two-sentence summary of its latest state. A name is at most 10
 full-width or 20 half-width characters and differs from the names of the other open tabs
-(a number is added when two would clash). The summary shows as the tab's tooltip, or in
+(a number is added when two would clash). The summary shows in a speech bubble under the
+tab when you hover it, or in
 two lines under the tab bar with `display: bar` (longer text ends in an ellipsis; hover to
 read all of it).
 
