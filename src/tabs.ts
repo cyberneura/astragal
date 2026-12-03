@@ -30,6 +30,7 @@ import {
   trackTab,
   untrackTab,
 } from "./tab-summary";
+import { attachTabTooltip, detachTabTooltip, refreshTabTooltip } from "./tab-tooltip";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -143,9 +144,9 @@ async function openTab(launch?: LaunchInfo): Promise<void> {
   }
 
   const { button, label } = createTabButton(session.id, tabLabel(launch));
-  if (launch?.label) {
-    button.title = launch.label;
-  }
+  // ホバーで出す吹き出し (tab-tooltip.ts)。要約が無ければ -e のコマンドの全文を出す
+  let tooltipSummary = "";
+  attachTabTooltip(button, () => tooltipSummary || launch?.label || "");
   tabs.push({ session, element, button, label });
   trackTab({
     id: session.id,
@@ -154,9 +155,10 @@ async function openTab(launch?: LaunchInfo): Promise<void> {
     apply: (title, summary) => {
       label.textContent = title;
       if (displaysInTooltip()) {
-        // 要約が無ければ、元のツールチップ (-e のコマンドの全文) に戻す
-        button.title = summary || launch?.label || "";
+        tooltipSummary = summary;
       }
+      // 名前が変わるとタブの幅が変わり、右隣のタブに出ている吹き出しの位置もずれる
+      refreshTabTooltip();
     },
   });
   // startSession を待っている間に、残っていたタブが自動で閉じて通知が出ることがある。
@@ -306,6 +308,8 @@ async function closeTab(tabId: number) {
   const tab = tabs[index];
   const wasActive = activeTabId === tabId;
   tab.element.remove();
+  // 外した要素には mouseleave が来ないので、吹き出しはここで消す
+  detachTabTooltip(tab.button);
   tab.button.remove();
   tabs.splice(index, 1);
   untrackTab(tabId);

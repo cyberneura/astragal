@@ -426,6 +426,12 @@ summary. Design premises:
   are limited to one by Rust's `CLI_LOCK`). If output resumes after entering the wait queue, it is removed from the queue and
   waits again. The same text as last time is not sent (on failure it is not remembered and is resent after the next output).
   It reads the normal buffer (even while vim etc. is shown, it reads what was typed in the shell before that)
+- With `display: tooltip` the summary is shown by our own speech-bubble tooltip (`src/tab-tooltip.ts`, placement in
+  `src/tab-tooltip-position.ts`, tested by `pnpm test:tooltip`; CYBERNEURA-DEV-1467), not the `title` attribute.
+  Tab buttons must not get a `title` as well (both would show). The bubble is one fixed element on `<body>` (the tab bar's
+  `overflow-x: auto` would clip it), appears 400 ms after hovering, and closing a tab must call `detachTabTooltip`
+  (a removed element gets no mouseleave). Without a summary it shows the full `-e` command, as the old `title` did.
+  Checked in remote Chrome with a harness; not yet on a real machine
 - The summary row (`display: bar`) is always present whether or not there is a summary. Adding and removing it would shift the terminal's row count
 - On failure the name is not changed, and the reason is shown in the summary area (so you notice a missing CLI or not being logged in)
 - **Not yet verified on a real machine.** For Rust, unit tests were run in an extracted crate, along with an integration check that

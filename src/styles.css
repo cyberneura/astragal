@@ -635,3 +635,66 @@ html, body {
 #command-suggest-status.error {
   color: #ff8a85;
 }
+
+/* ── Tab Tooltip (tab-tooltip.ts) ─────────────────────────────────────────── */
+
+/* タブの直下に出す吹き出し。left / top / --arrow-x は tab-tooltip.ts が置く。
+   位置を測れるよう display は常に block のまま、opacity と visibility で出し入れする */
+#tab-tooltip {
+  position: fixed;
+  z-index: 1000;
+  max-width: min(360px, calc(100vw - 16px));
+  padding: 6px 10px;
+  background: #3a3a3a;
+  border: 1px solid #4d4d4d;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+  color: #e6e6e6;
+  font-size: 11px;
+  line-height: 16px;
+  /* 行数は切らない (要約が無い時は -e のコマンドの全文を出すので、全部読めるように) */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  /* 吹き出しの上にポインターを移しても消える。下はターミナルなので、吹き出しにクリックを取らせない */
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-2px);
+  transition:
+    opacity 0.12s,
+    transform 0.12s,
+    visibility 0s linear 0.12s;
+}
+
+#tab-tooltip.visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+  transition:
+    opacity 0.12s,
+    transform 0.12s,
+    visibility 0s;
+}
+
+/* 上向きの矢印。枠線の色の三角の上に背景色の三角を 1px ずらして重ね、枠線を続けて見せる */
+#tab-tooltip::before,
+#tab-tooltip::after {
+  content: "";
+  position: absolute;
+  left: var(--arrow-x, 50%);
+  width: 0;
+  height: 0;
+  border: 6px solid transparent;
+  border-top: none;
+  transform: translateX(-50%);
+}
+
+#tab-tooltip::before {
+  top: -6px;
+  border-bottom-color: #4d4d4d;
+}
+
+#tab-tooltip::after {
+  top: -5px;
+  border-bottom-color: #3a3a3a;
+}

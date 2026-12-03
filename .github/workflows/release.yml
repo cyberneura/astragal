@@ -195,6 +195,9 @@ jobs:
       - name: Test the build time line of the About window
         run: pnpm test:about
 
+      - name: Test the tab tooltip placement
+        run: pnpm test:tooltip
+
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
