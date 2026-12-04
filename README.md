@@ -66,7 +66,8 @@ in the left pane. Closing the pane restores the width; maximized and fullscreen
 windows keep their size. The menu-bar popover does not include chat.
 
 Choose **Claude Code** or **Codex**. Install the CLI and sign in with its normal
-subscription login first. Astragal uses Beckwell's stream-json / app-server chat
+subscription login first. The chat starts the CLI set in
+[Available AI Tools](#available-ai-tools), and a tool turned off there cannot be started. Astragal uses Beckwell's stream-json / app-server chat
 engine, so replies appear as chat messages, Markdown, tool activity and approval
 cards, not as a CLI terminal. No API key is required by Astragal. Your CLI account,
 configuration and plan limits determine authentication and billing; a CLI
@@ -303,26 +304,44 @@ theme: # xterm theme; only the keys you write are overridden
   background: "#111111"
   foreground: "#e6e6e6"
 
+ai_tools: # the AI tools the features below can use; see Available AI Tools
+  claude_code:
+    enabled: true
+    command: "" # path or name of the CLI; empty uses claude on the login shell's PATH
+    model: "" # default model (not for agent chat); empty uses each feature's default
+  codex:
+    enabled: true
+    command: "" # empty uses codex
+    model: ""
+  fm:
+    enabled: true
+    command: "" # empty uses fm
+  anthropic:
+    enabled: true
+    api_key: "" # empty uses the ANTHROPIC_API_KEY environment variable
+    model: ""
+  openai:
+    enabled: true
+    api_key: "" # empty uses the OPENAI_API_KEY environment variable
+    model: ""
+
 ai: # Ask AI (Cmd+I). Off by default
   enabled: false
-  api_key: "" # defaults to the ANTHROPIC_API_KEY environment variable
-  model: claude-opus-5
-  effort: low # sent as output_config.effort; "" to leave it out
+  provider: anthropic # anthropic / claude-code / codex / fm / openai
+  model: "" # empty uses the tool's model, then the default (anthropic: claude-opus-5)
+  effort: low # anthropic only; sent as output_config.effort; "" to leave it out
 
 tab_summary: # Tab names and summaries. Off by default
   enabled: false
   provider: claude-code # claude-code / codex / fm / openai / anthropic
   display: tooltip # tooltip (hover a tab) or bar (two lines under the tab bar)
-  model: "" # empty uses the provider's default
-  command: "" # CLI to run for claude-code / codex / fm; empty uses claude / codex / fm
-  api_key: "" # for openai / anthropic
+  model: "" # empty uses the tool's model, then the provider's default
   interval_seconds: 120 # at least 15
 
 command_suggest: # Next-command suggestions with Down. Off by default
   enabled: false
   provider: claude-code # claude-code / codex / fm / openai / anthropic
-  model: "" # empty uses the provider's default
-  command: "" # CLI to run for claude-code / codex / fm
+  model: "" # empty uses the tool's model, then the provider's default
   context_turns: 3 # completed commands to send, 0-20
 ```
 
@@ -353,6 +372,8 @@ is invalid). Hotkeys are recorded by clicking the field and pressing the keys.
 - A file Astragal cannot read (a YAML error or an unknown key) is never overwritten. The
   window shows the error instead; fix it with Edit as Text or Open Config File. Edit as
   Text edits the file as it is, comments included, and only saves text Astragal can read.
+- The options are split into pages, chosen on the left. A page with an invalid field is
+  marked in the list.
 - API key fields never show the key. You can keep the key in 1Password (recommended: the
   field shows the YAML to store and the `op read` command for `config_override_command`)
   or enter it directly, in which case it is saved in plain text in the file.
@@ -361,11 +382,46 @@ is invalid). Hotkeys are recorded by clicking the field and pressing the keys.
   values merged from 1Password. Test next to the command runs it and reports how many keys
   it overrides, without showing any value.
 
+### Available AI Tools
+
+Ask AI, tab names and summaries, next-command suggestions and agent chat each pick an AI
+tool with their `provider`. The tools are set up once, in `ai_tools` (the Available AI
+Tools page of the Settings window):
+
+| Tool | Provider name | What it is |
+|---|---|---|
+| `claude_code` | `claude-code` (agent chat: `claude`) | the Claude Code CLI, on your Claude subscription |
+| `codex` | `codex` | the Codex CLI, on your ChatGPT subscription |
+| `fm` | `fm` | `fm respond`, Apple's on-device Foundation Models (needs a macOS with the `fm` command). Nothing leaves the Mac |
+| `anthropic` | `anthropic` | the Anthropic API |
+| `openai` | `openai` | the OpenAI API |
+
+- All tools are on by default. Nothing is sent until you turn on a feature that uses one.
+  A tool turned off cannot be used: a feature set to it reports an error instead, and the
+  Settings window does not offer it.
+- `command` is the full path or the name of the CLI. Empty uses `claude` / `codex` / `fm`.
+  Ask AI, summaries and suggestions start it through your login shell (zsh / bash / ksh,
+  without `.zshrc`), agent chat through an interactive login shell (with `.zshrc`). The
+  Settings window looks the CLIs up the same ways when it opens and when you change the
+  path. One it cannot find is greyed out with the reason (`Not installed: codex was not
+  found on PATH.`) and cannot be picked; Claude Code or Codex found only by an
+  interactive shell (a `PATH` set in `.zshrc`) can be picked for agent chat only — write
+  its full path to use it everywhere. Finding the command does not mean you are logged in; that shows when it is
+  used.
+- `api_key` is the key of the API tools; empty uses the `ANTHROPIC_API_KEY` /
+  `OPENAI_API_KEY` environment variable. Apps started from Finder or the Dock do not see
+  variables set in your shell profile, so prefer putting the key in the YAML printed by
+  [config_override_command](#config_override_command), e.g. a 1Password item holding
+  `ai_tools: {anthropic: {api_key: sk-ant-...}}`.
+- `model` is the tool's default model for Ask AI, summaries and suggestions (agent chat
+  uses the CLI's own setting). A feature's own `model` wins over it, and an empty one
+  falls back to the feature's default.
+
 ### Ask AI
 
 Press Cmd+I (Ctrl+Shift+I on Windows), write what you want to do in plain words
 ("find files over 100 MB under here", "undo the last git commit but keep the changes"),
-and press Enter. Astragal asks Claude for a single shell command and shows it in the bar.
+and press Enter. Astragal asks the provider for a single shell command and shows it in the bar.
 Press Enter again to type it into the prompt of the tab you opened the bar in. **It never
 presses Enter in the terminal for you** — read the command, edit it if needed, and run it
 yourself. Esc closes the bar, and so does switching tabs.
@@ -380,16 +436,19 @@ ai:
   enabled: true
 ```
 
-- **What is sent** to the Anthropic API: what you typed in the bar, the OS and shell
+- **What is sent** to the provider: what you typed in the bar, the OS and shell
   names, and the terminal text you had selected when you opened the bar (if any). Nothing
   else from the terminal is sent.
-- **API key**: `ai.api_key`, or the `ANTHROPIC_API_KEY` environment variable when that is
-  empty. Apps started from Finder or the Dock do not see variables set in your shell
-  profile, so prefer putting the key in the YAML printed by
-  [config_override_command](#config_override_command), e.g. a 1Password item holding
-  `ai: {api_key: sk-ant-...}`.
-- **Model**: `claude-opus-5` with `effort: low` by default. For quicker answers set
-  `model: claude-haiku-4-5` and `effort: ""` (Haiku does not accept the effort setting).
+- **Provider**: a tool from [Available AI Tools](#available-ai-tools); `anthropic` by
+  default. The CLIs run as for [tab names and summaries](#tab-names-and-summaries):
+  without tools, in an empty directory, with sandboxing required for Claude Code and
+  Codex, so they cannot read your files or use your skills. With `fm`, the request and
+  selection together are limited to 2,000 characters. Starting a CLI takes a few seconds,
+  so the API is quicker.
+- **Model**: `ai.model`, then the tool's `model`. Without either, `anthropic` uses
+  `claude-opus-5` with `effort: low`. For quicker answers set `model: claude-haiku-4-5` and
+  `effort: ""` (Haiku does not accept the effort setting). The other providers use the
+  same defaults as tab names and summaries; `effort` is not used.
 - An answer that spans several lines or contains control characters is shown as an error
   instead of being typed in, so nothing can run before you see it. Nothing is typed in
   while a full-screen program such as vim is showing either.
@@ -412,13 +471,16 @@ tab_summary:
   provider: claude-code
 ```
 
+`provider` is a tool from [Available AI Tools](#available-ai-tools). The model is
+`tab_summary.model`, then the tool's `model`, then:
+
 | `provider` | Runs | Default model |
 |---|---|---|
-| `claude-code` | the Claude Code CLI (`claude -p`), on your Claude subscription | `haiku` |
-| `codex` | the Codex CLI (`codex exec`), on your ChatGPT subscription | the CLI's default |
-| `fm` | `fm respond`, Apple's on-device Foundation Models (needs a macOS with the `fm` command). Nothing leaves the Mac | — |
-| `openai` | the OpenAI API (`tab_summary.api_key` or `OPENAI_API_KEY`) | `gpt-6-luna` |
-| `anthropic` | the Anthropic API (`tab_summary.api_key`, `ai.api_key` or `ANTHROPIC_API_KEY`) | `claude-haiku-5-5` |
+| `claude-code` | `claude -p` | `haiku` |
+| `codex` | `codex exec` | the CLI's default |
+| `fm` | `fm respond` | — |
+| `openai` | the OpenAI API | `gpt-6-luna` |
+| `anthropic` | the Anthropic API | `claude-haiku-5-5` |
 
 - **When it runs**: 5 seconds after a tab stops printing, at most once per
   `interval_seconds` (120 by default) per tab, one tab at a time. A tab whose text has not
@@ -439,8 +501,8 @@ tab_summary:
   sandbox environment; native Windows cannot run Claude Code summaries this way.
 - `claude` and `codex` are started through your login shell (zsh / bash) so that they find
   `node` and themselves on your usual `PATH`. With another shell, or if they are installed
-  somewhere unusual, set `command` to the full path. On Windows, `command` must point to an
-  executable (`.exe`), not a `.cmd` shim.
+  somewhere unusual, set the tool's `command` (`ai_tools.claude_code.command` and so on) to
+  the full path. On Windows, it must point to an executable (`.exe`), not a `.cmd` shim.
 - When a summary fails (the CLI is not installed, not logged in, no API key…), the reason
   is shown where the summary would be and the tab keeps its name.
 
@@ -464,10 +526,9 @@ command_suggest:
   `context_turns` (3 by default) completed commands with their output (each turn up to
   2,000 characters, 8,000 in total; 2,000 for `fm`). Turns containing secret-looking words
   (`password`, `token`, `api_key`, ... and `agent_chat.blacklist`) are left out entirely.
-- **Providers** are the same as for tab names and summaries, run the same way (the CLIs
-  without tools, in an empty directory, with sandboxing required). `openai` / `anthropic`
-  use `tab_summary.api_key` only when `tab_summary` uses the same provider; otherwise
-  `OPENAI_API_KEY`, or `ai.api_key` / `ANTHROPIC_API_KEY`.
+- **Providers** are the tools from [Available AI Tools](#available-ai-tools), with the
+  same default models as tab names and summaries, run the same way (the CLIs without
+  tools, in an empty directory, with sandboxing required).
 - A reply with more than one line or control characters is rejected. If you type, leave
   the prompt, switch tabs, start typing with an input method or move the focus away while
   waiting, the suggestion is dropped.

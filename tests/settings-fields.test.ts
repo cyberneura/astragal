@@ -3,13 +3,19 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   formatMap,
+  askAiUses,
   getPath,
+  isInUse,
   isOverridden,
   keyName,
+  overrideYamlSnippet,
+  providerTool,
   parseLines,
   parseMap,
   recordShortcut,
   setPath,
+  toolAvailability,
+  toolOn,
 } from "../src/settings-fields.ts";
 
 const key = (overrides: Partial<Parameters<typeof recordShortcut>[0]>) => ({
@@ -114,4 +120,62 @@ test("paths read and write nested objects", () => {
   assert.equal(getPath(root, "font.size"), 15);
   assert.equal(getPath(root, "window.main.width"), 800);
   assert.equal(getPath(root, "missing.key"), undefined);
+});
+
+test("Ask AI fields are in use only while Ask AI is on with a listed provider", () => {
+  const cli = askAiUses(["claude-code", "codex", "fm"]);
+  const on = (provider: string) => ({ root: { ai: { enabled: true, provider } }, overridden: [] });
+  assert.ok(cli(on("codex")));
+  assert.ok(!cli(on("anthropic")));
+  assert.ok(!cli({ root: { ai: { enabled: false, provider: "codex" } }, overridden: [] }));
+  assert.ok(isInUse(undefined, on("anthropic")));
+});
+
+test("a tool is available when it is on and not reported missing", () => {
+  const context = (enabled: boolean) => ({ root: { ai_tools: { codex: { enabled } } }, overridden: [] });
+  const status = (state: "found" | "interactive" | "missing" | "unknown") => ({ state, message: "" });
+  assert.deepEqual(toolAvailability("codex", context(true), undefined), { ok: true });
+  assert.deepEqual(toolAvailability("codex", context(true), status("found")), { ok: true });
+  assert.deepEqual(toolAvailability("codex", context(true), status("unknown")), { ok: true });
+  assert.deepEqual(toolAvailability("codex", context(true), status("missing"), true), {
+    ok: false,
+    reason: "not installed",
+  });
+  assert.deepEqual(toolAvailability("codex", context(false), status("found")), {
+    ok: false,
+    reason: "turned off in Available AI Tools",
+  });
+  assert.ok(toolOn("codex")({ root: { ai_tools: { codex: { enabled: false } } }, overridden: ["ai_tools"] }));
+});
+
+test("a tool only an interactive shell finds is for agent chat only", () => {
+  const context = { root: { ai_tools: { claude_code: { enabled: true } } }, overridden: [] };
+  const status = { state: "interactive" as const, message: "" };
+  assert.deepEqual(toolAvailability("claude_code", context, status, true), { ok: true });
+  assert.deepEqual(toolAvailability("claude_code", context, status), {
+    ok: false,
+    reason: "found only by an interactive shell",
+  });
+});
+
+test("feature providers map to their tools", () => {
+  assert.equal(providerTool("claude-code"), "claude_code");
+  assert.equal(providerTool("claude"), "claude_code");
+  assert.equal(providerTool("openai"), "openai");
+  assert.equal(providerTool("tooltip"), undefined);
+});
+
+test("the 1Password snippet nests every part of the path", () => {
+  assert.equal(
+    overrideYamlSnippet("ai_tools.anthropic.api_key"),
+    'ai_tools:\n  anthropic:\n    api_key: "<paste the API key here>"\n',
+  );
+  assert.equal(overrideYamlSnippet("ai.api_key"), 'ai:\n  api_key: "<paste the API key here>"\n');
+});
+
+test("a condition on an overridden key counts as met", () => {
+  const context = { root: { ai: { enabled: false, provider: "codex" } }, overridden: ["ai.enabled"] };
+  assert.ok(askAiUses(["codex"])(context));
+  assert.ok(!askAiUses(["anthropic"])(context));
+  assert.ok(askAiUses(["anthropic"])({ ...context, overridden: ["ai"] }));
 });

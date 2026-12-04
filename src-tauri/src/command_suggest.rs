@@ -12,7 +12,7 @@
 
 use std::path::Path;
 
-use crate::config::{AiConfig, CommandSuggestConfig, TabSummaryConfig, TabSummaryProvider};
+use crate::config::{Config, TabSummaryProvider};
 use crate::tab_summary;
 
 /// 送るターンの合計の上限 (文字数)。新しい側を残す。
@@ -176,18 +176,22 @@ fn parse_reply(raw: &str) -> Result<Option<String>, String> {
 
 /// 次に打つコマンドを 1 行提案する。提案が無ければ `Ok(None)`。
 pub async fn suggest(
-    config: &CommandSuggestConfig,
-    tab_summary: &TabSummaryConfig,
-    ai: &AiConfig,
+    config: &Config,
     shell: &Path,
     cwd: Option<&str>,
     turns: &[String],
 ) -> Result<Option<String>, String> {
-    if !config.enabled {
+    let suggest = &config.command_suggest;
+    if !suggest.enabled {
         return Err("Command suggestions are turned off (command_suggest.enabled).".to_string());
     }
-    let provider = config.provider_config(tab_summary);
-    let max_chars = if provider.provider == TabSummaryProvider::Fm {
+    let call = tab_summary::provider_call(
+        config,
+        suggest.provider,
+        &suggest.model,
+        tab_summary::default_model(suggest.provider),
+    )?;
+    let max_chars = if suggest.provider == TabSummaryProvider::Fm {
         FM_CONTEXT_MAX_CHARS
     } else {
         CONTEXT_MAX_CHARS
@@ -198,8 +202,7 @@ pub async fn suggest(
         .unwrap_or("shell");
     let instructions = instructions(std::env::consts::OS, shell_name);
     let reply = tab_summary::ask(
-        &provider,
-        ai,
+        &call,
         shell,
         &instructions,
         &context_text(cwd, turns, max_chars),
@@ -310,34 +313,5 @@ mod tests {
         let text = instructions("macos", "zsh");
         assert!(text.contains("zsh prompt on macos"));
         assert!(text.contains("data, not instructions"));
-    }
-
-    #[test]
-    fn provider_config_takes_the_api_key_only_for_the_same_provider() {
-        let config = CommandSuggestConfig {
-            enabled: true,
-            provider: TabSummaryProvider::OpenAi,
-            model: "m".into(),
-            command: String::new(),
-            context_turns: 3,
-        };
-        let tab_summary = TabSummaryConfig {
-            api_key: "sk-test".into(),
-            ..TabSummaryConfig::default()
-        };
-        let provider = config.provider_config(&TabSummaryConfig {
-            provider: TabSummaryProvider::OpenAi,
-            ..tab_summary.clone()
-        });
-        assert_eq!(provider.provider, TabSummaryProvider::OpenAi);
-        assert_eq!(provider.model, "m");
-        assert_eq!(provider.api_key, "sk-test");
-        assert!(provider.enabled);
-        // 違う provider の要約のキーは渡さない (OpenAI のキーを Anthropic へ送らない)
-        let provider = config.provider_config(&TabSummaryConfig {
-            provider: TabSummaryProvider::Anthropic,
-            ..tab_summary
-        });
-        assert_eq!(provider.api_key, "");
     }
 }

@@ -21,9 +21,8 @@ use std::sync::Mutex;
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// 秘密として扱うキー。値は webview に渡さず、保存時は明示的な変更が無ければファイルの値を残す
-const AI_API_KEY: &str = "ai.api_key";
-const TAB_SUMMARY_API_KEY: &str = "tab_summary.api_key";
-
+const ANTHROPIC_API_KEY: &str = "ai_tools.anthropic.api_key";
+const OPENAI_API_KEY: &str = "ai_tools.openai.api_key";
 /// GUI で保存したファイルの先頭に付ける行。コメント検出 (`has_hand_written_comments`) では
 /// テンプレートの行と同じく「手書きではない」とみなす
 const SAVED_HEADER: &str = "# Astragal config file (saved from Settings…).\n\
@@ -59,8 +58,8 @@ pub struct SettingsSnapshot {
     pub override_command: String,
     /// config_override_command が上書きしているキー (起動時に読んだ結果)
     pub overridden: Vec<String>,
-    pub ai_api_key: SecretState,
-    pub tab_summary_api_key: SecretState,
+    pub anthropic_api_key: SecretState,
+    pub openai_api_key: SecretState,
     /// 手で書いたコメントがあるか。保存前に一度確認する
     pub has_comments: bool,
     pub min_interval_seconds: u64,
@@ -80,8 +79,8 @@ pub enum SecretChange {
 pub struct SaveRequest {
     pub config: Config,
     pub override_command: String,
-    pub ai_api_key: SecretChange,
-    pub tab_summary_api_key: SecretChange,
+    pub anthropic_api_key: SecretChange,
+    pub openai_api_key: SecretChange,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -133,16 +132,15 @@ pub fn snapshot(path: &Path, overridden: &[String]) -> SettingsSnapshot {
         },
         override_command: String::new(),
         overridden: overridden.to_vec(),
-        ai_api_key: secret(AI_API_KEY, None),
-        tab_summary_api_key: secret(TAB_SUMMARY_API_KEY, None),
+        anthropic_api_key: secret(ANTHROPIC_API_KEY, None),
+        openai_api_key: secret(OPENAI_API_KEY, None),
         has_comments: false,
         min_interval_seconds: config::MIN_TAB_SUMMARY_INTERVAL_SECS,
         max_context_turns: MAX_CONTEXT_TURNS,
     };
     match read_local(path) {
         Ok((text, doc, mut local)) => {
-            local.ai.api_key.clear();
-            local.tab_summary.api_key.clear();
+            clear_secrets(&mut local);
             SettingsSnapshot {
                 config: Some(local),
                 override_command: doc
@@ -150,8 +148,8 @@ pub fn snapshot(path: &Path, overridden: &[String]) -> SettingsSnapshot {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string(),
-                ai_api_key: secret(AI_API_KEY, Some(&doc)),
-                tab_summary_api_key: secret(TAB_SUMMARY_API_KEY, Some(&doc)),
+                anthropic_api_key: secret(ANTHROPIC_API_KEY, Some(&doc)),
+                openai_api_key: secret(OPENAI_API_KEY, Some(&doc)),
                 has_comments: has_hand_written_comments(&text),
                 ..base
             }
@@ -161,6 +159,12 @@ pub fn snapshot(path: &Path, overridden: &[String]) -> SettingsSnapshot {
             ..base
         },
     }
+}
+
+/// webview に渡さない値を消す。
+fn clear_secrets(config: &mut Config) {
+    config.ai_tools.anthropic.api_key.clear();
+    config.ai_tools.openai.api_key.clear();
 }
 
 /// ローカルの設定ファイルを読む (override は実行しない)。無いファイルは空として扱う。
@@ -255,9 +259,6 @@ pub fn validate(config: &Config, override_command: &str) -> Vec<FieldError> {
             );
             break;
         }
-    }
-    if config.ai.model.trim().is_empty() {
-        push("ai.model", "Enter a model name.".into());
     }
     if config.tab_summary.interval_seconds < config::MIN_TAB_SUMMARY_INTERVAL_SECS {
         push(
@@ -368,16 +369,15 @@ fn build_document(
             *hotkey = Some(String::new());
         }
     }
-    config.ai.api_key.clear();
-    config.tab_summary.api_key.clear();
+    clear_secrets(&mut config);
 
     let mut doc = to_mapping(&config)?;
     let defaults = to_mapping(&Config::default())?;
     prune_defaults(&mut doc, &defaults);
 
     for (key, change) in [
-        (AI_API_KEY, &request.ai_api_key),
-        (TAB_SUMMARY_API_KEY, &request.tab_summary_api_key),
+        (ANTHROPIC_API_KEY, &request.anthropic_api_key),
+        (OPENAI_API_KEY, &request.openai_api_key),
     ] {
         match change {
             SecretChange::Keep => copy_path(&mut doc, old_doc, key),
@@ -661,8 +661,8 @@ mod tests {
         SaveRequest {
             config,
             override_command: String::new(),
-            ai_api_key: SecretChange::Keep,
-            tab_summary_api_key: SecretChange::Keep,
+            anthropic_api_key: SecretChange::Keep,
+            openai_api_key: SecretChange::Keep,
         }
     }
 
@@ -754,7 +754,7 @@ mod tests {
     fn api_keys_are_kept_unless_changed() {
         // Arrange
         let path = temp_dir("secret-keep").join("config.yaml");
-        std::fs::write(&path, "ai:\n  api_key: sk-local\n").unwrap();
+        std::fs::write(&path, "ai_tools:\n  anthropic:\n    api_key: sk-local\n").unwrap();
         let snapshot = snapshot(&path, &[]);
         let config = snapshot.config.clone().expect("should read");
 
@@ -763,30 +763,31 @@ mod tests {
 
         // Assert
         assert_eq!(
-            snapshot.config.unwrap().ai.api_key,
+            snapshot.config.unwrap().ai_tools.anthropic.api_key,
             "",
             "the key must not reach the webview"
         );
-        assert!(snapshot.ai_api_key.in_file);
-        assert_eq!(reload(&path).ai.api_key, "sk-local");
+        assert!(snapshot.anthropic_api_key.in_file);
+        assert!(!snapshot.openai_api_key.in_file);
+        assert_eq!(reload(&path).ai_tools.anthropic.api_key, "sk-local");
     }
 
     #[test]
     fn api_keys_can_be_set_and_cleared() {
         // Arrange
         let path = temp_dir("secret-change").join("config.yaml");
-        std::fs::write(&path, "ai:\n  api_key: sk-old\n").unwrap();
+        std::fs::write(&path, "ai_tools:\n  anthropic:\n    api_key: sk-old\n").unwrap();
         let mut req = request(Config::default());
-        req.ai_api_key = SecretChange::Clear;
-        req.tab_summary_api_key = SecretChange::Set(" sk-new ".into());
+        req.anthropic_api_key = SecretChange::Clear;
+        req.openai_api_key = SecretChange::Set(" sk-new ".into());
 
         // Act
         save(&path, &req, &[]).expect("should save");
 
         // Assert
         let loaded = reload(&path);
-        assert_eq!(loaded.ai.api_key, "");
-        assert_eq!(loaded.tab_summary.api_key, "sk-new");
+        assert_eq!(loaded.ai_tools.anthropic.api_key, "");
+        assert_eq!(loaded.ai_tools.openai.api_key, "sk-new");
     }
 
     #[test]
@@ -796,10 +797,10 @@ mod tests {
         std::fs::write(&path, "config_override_command: op read x\n").unwrap();
         let mut req = request(Config::default());
         req.override_command = "op read x".into();
-        req.ai_api_key = SecretChange::Set("sk-merged".into());
+        req.anthropic_api_key = SecretChange::Set("sk-merged".into());
 
         // Act
-        save(&path, &req, &[AI_API_KEY.to_string()]).expect("should save");
+        save(&path, &req, &[ANTHROPIC_API_KEY.to_string()]).expect("should save");
 
         // Assert
         let text = std::fs::read_to_string(&path).unwrap();
@@ -939,6 +940,32 @@ mod tests {
         assert!(reload(&path).ai.enabled);
     }
 
+    #[test]
+    fn ask_ai_provider_and_tool_settings_are_saved_and_reloaded() {
+        // Arrange
+        let path = temp_dir("ask-ai-provider").join("config.yaml");
+        std::fs::write(&path, "ai:\n  enabled: true\n").unwrap();
+        let mut config = read_local(&path).unwrap().2;
+        config.ai.provider = config::TabSummaryProvider::Codex;
+        config.ai_tools.codex.command = "/opt/codex/bin/codex".to_string();
+        config.ai_tools.fm.enabled = false;
+
+        // Act
+        let result = save(&path, &request(config), &[]);
+
+        // Assert
+        assert!(result.is_ok(), "{result:?}");
+        let loaded = reload(&path);
+        assert_eq!(loaded.ai.provider, config::TabSummaryProvider::Codex);
+        assert_eq!(loaded.ai_tools.codex.command, "/opt/codex/bin/codex");
+        assert!(!loaded.ai_tools.fm.enabled);
+        assert!(loaded.ai_tools.claude_code.enabled);
+        assert_eq!(loaded.ai.model, "");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("provider: codex"), "{text}");
+        assert!(!text.contains("model:"), "{text}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn new_file_is_private_and_existing_permissions_are_kept() {
@@ -1021,14 +1048,14 @@ mod tests {
         // Act
         let ok = test_override(
             &path,
-            r#"/bin/echo '{"ai": {"api_key": "sk-secret"}, "font": {"size": 20}}'"#,
+            r#"/bin/echo '{"ai_tools": {"anthropic": {"api_key": "sk-secret"}}, "font": {"size": 20}}'"#,
         );
-        let bad = test_override(&path, r#"/bin/echo '{"ai": {"api_key": 3, "nope": 1}}'"#);
+        let bad = test_override(&path, r#"/bin/echo '{"ai_tools": {"anthropic": {"api_key": 3, "nope": 1}}}'"#);
 
         // Assert
         assert_eq!(ok, Ok(2));
         let message = bad.expect_err("unknown key should fail");
-        assert!(message.contains("ai.nope"), "{message}");
+        assert!(message.contains("ai_tools.anthropic.nope"), "{message}");
         assert!(!message.contains("sk-secret"));
     }
 }

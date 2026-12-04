@@ -12,14 +12,22 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   formatMap,
+  askAiUses,
   getPath,
+  isInUse,
   isOverridden,
   OP_READ_EXAMPLE,
   overrideYamlSnippet,
   parseLines,
   parseMap,
   recordShortcut,
+  providerTool,
   setPath,
+  toolAvailability,
+  toolOn,
+  type ToolId,
+  type ToolStatus,
+  type UsedWhen,
 } from "./settings-fields.ts";
 
 type Config = Record<string, unknown>;
@@ -43,8 +51,8 @@ interface Snapshot {
   window_defaults: { main: ResolvedWindow; small: ResolvedWindow };
   override_command: string;
   overridden: string[];
-  ai_api_key: SecretState;
-  tab_summary_api_key: SecretState;
+  anthropic_api_key: SecretState;
+  openai_api_key: SecretState;
   has_comments: boolean;
   min_interval_seconds: number;
   max_context_turns: number;
@@ -85,7 +93,28 @@ interface FieldSpec {
   kind: FieldKind;
   options?: Array<[string, string]>;
   placeholder?: string;
+  /** Greyed out while the other settings make Astragal ignore this field */
+  usedWhen?: UsedWhen;
+  /** A sub-heading shown above the field */
+  heading?: string;
+  /** The checkbox that turns this tool on; shows whether the tool was found */
+  tool?: ToolId;
+  /** A provider select: options for tools that cannot be used are disabled */
+  providers?: boolean;
 }
+
+/** CLI tools whose command is looked up by `settings_detect_tools`. */
+const CLI_TOOLS = ["claude_code", "codex", "fm"] as const;
+
+const TOOL_LABELS: Record<ToolId, string> = {
+  claude_code: "Claude Code CLI",
+  codex: "Codex CLI",
+  fm: "Apple Foundation Models",
+  anthropic: "Anthropic API",
+  openai: "OpenAI API",
+};
+
+const ASK_AI_PROVIDERS = ["anthropic", "claude-code", "codex", "fm", "openai"];
 
 interface Section {
   title: string;
@@ -193,13 +222,60 @@ const SECTIONS: Section[] = [
     ],
   },
   {
-    title: "Ask AI",
-    note: "Cmd+I (Ctrl+Shift+I on Windows) asks Claude for a shell command and types it into the prompt for you to review. It never runs anything.",
+    title: "Available AI Tools",
+    note: "Tools turned on here can be used by Ask AI, Tab names and summaries, Next-command suggestions and Agent chat. Each feature picks one with its Provider. Nothing is sent until a feature that uses them is on.",
     fields: [
-      { path: "ai.enabled", label: "Enable Ask AI", help: "Sends your request, the OS and shell names, and the selected text to Anthropic.", kind: "checkbox" },
-      { path: "ai.api_key", label: "Anthropic API key", help: "Empty uses the ANTHROPIC_API_KEY environment variable.", kind: "secret" },
-      { path: "ai.model", label: "Model", help: "Claude model ID.", kind: "text" },
-      { path: "ai.effort", label: "Effort", help: 'Sent as output_config.effort. Leave empty for models without effort (claude-haiku-4-5).', kind: "text" },
+      { heading: "Claude Code CLI", tool: "claude_code", path: "ai_tools.claude_code.enabled", label: "Use Claude Code", help: "Runs on your Claude subscription. Ask AI, summaries and suggestions run it without tools, in a sandbox.", kind: "checkbox" },
+      { path: "ai_tools.claude_code.command", label: "CLI command", help: "Full path or name of the claude command. Empty looks for claude on the login shell's PATH.", kind: "text", placeholder: "claude" },
+      { path: "ai_tools.claude_code.model", label: "Default model", help: "For Ask AI, summaries and suggestions (agent chat uses the CLI's own). Empty uses each feature's default (haiku for summaries). A feature's own Model wins.", kind: "text", placeholder: "Default", usedWhen: toolOn("claude_code") },
+      { heading: "Codex CLI", tool: "codex", path: "ai_tools.codex.enabled", label: "Use Codex", help: "Runs on your ChatGPT subscription. Ask AI, summaries and suggestions run it without tools, in a read-only sandbox.", kind: "checkbox" },
+      { path: "ai_tools.codex.command", label: "CLI command", help: "Full path or name of the codex command. Empty looks for codex on the login shell's PATH.", kind: "text", placeholder: "codex" },
+      { path: "ai_tools.codex.model", label: "Default model", help: "For Ask AI, summaries and suggestions (agent chat uses the CLI's own). Empty uses the CLI's own default. A feature's own Model wins.", kind: "text", placeholder: "Default", usedWhen: toolOn("codex") },
+      { heading: "Apple Foundation Models", tool: "fm", path: "ai_tools.fm.enabled", label: "Use Foundation Models", help: "Apple's on-device model through the fm command (macOS 26 or later). Nothing leaves the Mac.", kind: "checkbox" },
+      { path: "ai_tools.fm.command", label: "CLI command", help: "Full path or name of the fm command. Empty looks for fm on the login shell's PATH.", kind: "text", placeholder: "fm" },
+      { heading: "Anthropic API", tool: "anthropic", path: "ai_tools.anthropic.enabled", label: "Use the Anthropic API", help: "Billed per request to the API key.", kind: "checkbox" },
+      { path: "ai_tools.anthropic.api_key", label: "API key", help: "Empty uses the ANTHROPIC_API_KEY environment variable.", kind: "secret", usedWhen: toolOn("anthropic") },
+      { path: "ai_tools.anthropic.model", label: "Default model", help: "Empty uses each feature's default (Ask AI: claude-opus-5, summaries: claude-haiku-5-5). A feature's own Model wins.", kind: "text", placeholder: "Default", usedWhen: toolOn("anthropic") },
+      { heading: "OpenAI API", tool: "openai", path: "ai_tools.openai.enabled", label: "Use the OpenAI API", help: "Billed per request to the API key.", kind: "checkbox" },
+      { path: "ai_tools.openai.api_key", label: "API key", help: "Empty uses the OPENAI_API_KEY environment variable.", kind: "secret", usedWhen: toolOn("openai") },
+      { path: "ai_tools.openai.model", label: "Default model", help: "Empty uses each feature's default (gpt-6-luna). A feature's own Model wins.", kind: "text", placeholder: "Default", usedWhen: toolOn("openai") },
+    ],
+  },
+  {
+    title: "Ask AI",
+    note: "Cmd+I (Ctrl+Shift+I on Windows) asks the provider for a shell command and types it into the prompt for you to review. It never runs anything.",
+    fields: [
+      { path: "ai.enabled", label: "Enable Ask AI", help: "Sends your request, the OS and shell names, and the selected text to the provider.", kind: "checkbox" },
+      {
+        path: "ai.provider",
+        label: "Provider",
+        help: "A tool from Available AI Tools.",
+        kind: "select",
+        providers: true,
+        usedWhen: askAiUses(ASK_AI_PROVIDERS),
+        options: [
+          ["anthropic", "Anthropic API"],
+          ["claude-code", "Claude Code CLI"],
+          ["codex", "Codex CLI"],
+          ["fm", "Apple Foundation Models (on-device)"],
+          ["openai", "OpenAI API"],
+        ],
+      },
+      {
+        path: "ai.model",
+        label: "Model",
+        help: "Empty uses the tool's default model, then claude-opus-5 for anthropic and the summary defaults for the others. Not used by fm.",
+        kind: "text",
+        placeholder: "Default",
+        usedWhen: askAiUses(["anthropic", "claude-code", "codex", "openai"]),
+      },
+      {
+        path: "ai.effort",
+        label: "Effort",
+        help: "For the anthropic provider. Sent as output_config.effort. Leave empty for models without effort (claude-haiku-4-5).",
+        kind: "text",
+        usedWhen: askAiUses(["anthropic"]),
+      },
     ],
   },
   {
@@ -210,8 +286,9 @@ const SECTIONS: Section[] = [
       {
         path: "tab_summary.provider",
         label: "Provider",
-        help: "CLI providers use your subscription; fm runs on the Mac; openai / anthropic need an API key.",
+        help: "A tool from Available AI Tools.",
         kind: "select",
+        providers: true,
         options: [
           ["claude-code", "Claude Code CLI"],
           ["codex", "Codex CLI"],
@@ -230,9 +307,7 @@ const SECTIONS: Section[] = [
           ["bar", "Bar under the tabs"],
         ],
       },
-      { path: "tab_summary.model", label: "Model", help: "Empty uses the provider's default.", kind: "text", placeholder: "Default" },
-      { path: "tab_summary.command", label: "CLI command", help: "Path or name of claude / codex / fm. Empty uses the usual name.", kind: "text", placeholder: "Default" },
-      { path: "tab_summary.api_key", label: "API key (openai / anthropic)", help: "Empty uses OPENAI_API_KEY, or for anthropic the Ask AI key / ANTHROPIC_API_KEY.", kind: "secret" },
+      { path: "tab_summary.model", label: "Model", help: "Empty uses the tool's default model, then a fast model of the provider.", kind: "text", placeholder: "Default" },
       { path: "tab_summary.interval_seconds", label: "Minimum interval (seconds)", help: "The shortest time between two updates of the same tab.", kind: "integer" },
     ],
   },
@@ -244,8 +319,9 @@ const SECTIONS: Section[] = [
       {
         path: "command_suggest.provider",
         label: "Provider",
-        help: "openai / anthropic use the API key of Tab names and summaries.",
+        help: "A tool from Available AI Tools.",
         kind: "select",
+        providers: true,
         options: [
           ["claude-code", "Claude Code CLI"],
           ["codex", "Codex CLI"],
@@ -254,8 +330,7 @@ const SECTIONS: Section[] = [
           ["anthropic", "Anthropic API"],
         ],
       },
-      { path: "command_suggest.model", label: "Model", help: "Empty uses the provider's default.", kind: "text", placeholder: "Default" },
-      { path: "command_suggest.command", label: "CLI command", help: "Path or name of claude / codex / fm. Empty uses the usual name.", kind: "text", placeholder: "Default" },
+      { path: "command_suggest.model", label: "Model", help: "Empty uses the tool's default model, then a fast model of the provider.", kind: "text", placeholder: "Default" },
       { path: "command_suggest.context_turns", label: "Commands to send", help: "How many of the last completed commands (with output) to send, 0-20. Turns matching the agent chat blacklist are left out.", kind: "integer" },
     ],
   },
@@ -267,8 +342,9 @@ const SECTIONS: Section[] = [
       {
         path: "agent_chat.provider",
         label: "Provider",
-        help: "The CLI the chat starts.",
+        help: "The CLI the chat starts, with the command set in Available AI Tools.",
         kind: "select",
+        providers: true,
         options: [
           ["claude", "Claude Code"],
           ["codex", "Codex"],
@@ -294,6 +370,13 @@ const inputErrors = new Map<string, string>();
 /** Per-field errors returned by the last save. Cleared when the field changes. */
 const saveErrors = new Map<string, string>();
 const fieldRenderers = new Map<string, () => void>();
+/** Grey out or re-enable the fields with `usedWhen` after a value changes. */
+const usageUpdaters: Array<() => void> = [];
+/** Whether each CLI tool was found. Missing until the lookup returns. */
+let toolStatus: Partial<Record<ToolId, ToolStatus>> = {};
+let detectTimer: ReturnType<typeof setTimeout> | undefined;
+/** Ignores a lookup that finished after a newer one started. */
+let detectGeneration = 0;
 let commentsConfirmed = false;
 let dirty = false;
 
@@ -381,6 +464,38 @@ function markChanged(path: string): void {
   dirty = true;
   saveErrors.delete(path);
   updateSaveButton();
+  const editedTool = CLI_TOOLS.find((tool) => path === `ai_tools.${tool}.command`);
+  if (editedTool) {
+    // The result of a lookup still running, and the one shown, are for the old command
+    detectGeneration++;
+    delete toolStatus[editedTool];
+    clearTimeout(detectTimer);
+    detectTimer = setTimeout(() => void detectTools(), 600);
+  }
+  for (const update of usageUpdaters) update();
+}
+
+/** Looks the CLI tools up with the commands typed in the form (not yet saved). */
+async function detectTools(): Promise<void> {
+  const generation = ++detectGeneration;
+  const command = (tool: ToolId) => String(getPath(draft, `ai_tools.${tool}.command`) ?? "");
+  try {
+    const result = await invoke<Record<(typeof CLI_TOOLS)[number], ToolStatus>>("settings_detect_tools", {
+      request: { claude_code: command("claude_code"), codex: command("codex"), fm: command("fm") },
+    });
+    if (generation !== detectGeneration) return;
+    toolStatus = result;
+  } catch (e) {
+    if (generation !== detectGeneration) return;
+    // Without a result nothing is greyed out: a failed lookup must not block a working tool
+    toolStatus = {};
+    console.error("astragal: could not look for the AI tools", e);
+  }
+  for (const update of usageUpdaters) update();
+}
+
+function usageContext() {
+  return { root: draft, overridden: snapshot.overridden };
 }
 
 function locked(path: string): boolean {
@@ -391,17 +506,19 @@ function locked(path: string): boolean {
 
 function renderField(spec: FieldSpec): HTMLElement {
   const row = el("div", { className: "field" });
-  const control = el("div", { className: "field-control" });
+  // A disabled fieldset disables every control inside, including the secret field's radios and buttons
+  const control = el("fieldset", { className: "field-control" });
   const error = el("p", { className: "field-error" });
   const isLocked = locked(spec.path);
   const labelText = el("span", { className: "field-label", textContent: spec.label });
   const header = el("div", { className: "field-header" }, [labelText]);
+  let reset: HTMLButtonElement | null = null;
   if (spec.kind !== "secret") {
-    const reset = button("Default", () => {
+    reset = button("Default", () => {
       setPath(draft, spec.path, defaultValue(spec.path));
       inputErrors.delete(spec.path);
-      markChanged(spec.path);
       rerender();
+      markChanged(spec.path);
     }, "link");
     reset.title = "Reset to the default value";
     reset.disabled = isLocked;
@@ -431,7 +548,79 @@ function renderField(spec: FieldSpec): HTMLElement {
   };
   fieldRenderers.set(spec.path, rerender);
   rerender();
+  if (spec.heading) {
+    row.classList.add("field-group-start");
+    row.prepend(el("h3", { className: "field-group", textContent: spec.heading }));
+  }
+  if (spec.tool) attachToolStatus(spec.tool, row, control);
+  if (spec.providers) attachProviderAvailability(spec, row, control);
+  if (spec.usedWhen) {
+    const unusedNote = el("p", { className: "field-unused", textContent: "Not used with the current settings." });
+    row.append(unusedNote);
+    const applyUsage = () => {
+      const inUse = isInUse(spec.usedWhen, usageContext());
+      row.classList.toggle("unused", !inUse);
+      control.disabled = !inUse;
+      if (reset) reset.disabled = isLocked || !inUse;
+      unusedNote.hidden = inUse;
+    };
+    usageUpdaters.push(applyUsage);
+    applyUsage();
+  }
   return row;
+}
+
+/**
+ * The lookup result, unless 1Password overrides the command: the lookup only sees the file's
+ * value, so a missing one there says nothing about the command actually used.
+ */
+function statusOf(tool: ToolId): ToolStatus | undefined {
+  if (isOverridden(`ai_tools.${tool}.command`, snapshot.overridden)) return undefined;
+  return toolStatus[tool];
+}
+
+/** The tool's checkbox: greyed out with the reason while the CLI is not found. */
+function attachToolStatus(tool: ToolId, row: HTMLElement, control: HTMLFieldSetElement): void {
+  if (!(CLI_TOOLS as readonly string[]).includes(tool)) return;
+  const note = el("p", { className: "tool-status" });
+  row.append(note);
+  const apply = () => {
+    const status = statusOf(tool);
+    note.textContent = locked(`ai_tools.${tool}.command`)
+      ? "The CLI command comes from 1Password, so it is not looked up here."
+      : (status?.message ?? "Looking for the command…");
+    note.dataset.state = status?.state ?? "";
+    const missing = status?.state === "missing";
+    row.classList.toggle("tool-missing", missing);
+    control.disabled = missing;
+  };
+  usageUpdaters.push(apply);
+  apply();
+}
+
+/** Options for tools that are off or not installed are disabled, and the reason is shown. */
+function attachProviderAvailability(spec: FieldSpec, row: HTMLElement, control: HTMLFieldSetElement): void {
+  const forAgentChat = spec.path === "agent_chat.provider";
+  const warning = el("p", { className: "field-error provider-unavailable" });
+  row.append(warning);
+  const apply = () => {
+    const select = control.querySelector("select");
+    if (!select) return;
+    warning.textContent = "";
+    for (const option of Array.from(select.options)) {
+      const tool = providerTool(option.value);
+      if (!tool) continue;
+      option.dataset.label ??= option.textContent ?? "";
+      const availability = toolAvailability(tool, usageContext(), statusOf(tool), forAgentChat);
+      option.disabled = !availability.ok && !option.selected;
+      option.textContent = availability.ok ? option.dataset.label : `${option.dataset.label} (${availability.reason})`;
+      if (!availability.ok && option.selected) {
+        warning.textContent = `${TOOL_LABELS[tool]} is ${availability.reason}, so this feature cannot use it. Pick another provider, or fix it in Available AI Tools.`;
+      }
+    }
+  };
+  usageUpdaters.push(apply);
+  apply();
 }
 
 function buildControl(spec: FieldSpec, isLocked: boolean, refreshError: () => void): HTMLElement {
@@ -614,7 +803,7 @@ function hotkeyControl(
 }
 
 function secretControl(spec: FieldSpec): HTMLElement {
-  const state = spec.path === "ai.api_key" ? snapshot.ai_api_key : snapshot.tab_summary_api_key;
+  const state = spec.path === "ai_tools.anthropic.api_key" ? snapshot.anthropic_api_key : snapshot.openai_api_key;
   const box = el("div", { className: "secret" });
   if (state.overridden) {
     box.append(
@@ -658,7 +847,7 @@ function secretControl(spec: FieldSpec): HTMLElement {
       copyButton(() => overrideYamlSnippet(spec.path)),
     ]),
     el("p", { textContent: "If other settings come from 1Password too, put them in the same YAML." }),
-    el("p", { textContent: "2. Set config_override_command (at the bottom of this window) to read it:" }),
+    el("p", { textContent: "2. Set config_override_command (on the 1Password page) to read it:" }),
     el("div", { className: "row" }, [
       el("code", { textContent: OP_READ_EXAMPLE }),
       copyButton(() => OP_READ_EXAMPLE),
@@ -668,6 +857,7 @@ function secretControl(spec: FieldSpec): HTMLElement {
           markChanged(OVERRIDE_PATH);
           fieldRenderers.get(OVERRIDE_PATH)?.();
         }
+        showPage(OVERRIDE_PAGE);
         document.getElementById("override-command")?.focus();
       }),
     ]),
@@ -785,31 +975,76 @@ function updateSaveButton(): void {
   revertButton.disabled = !dirty;
   if (inputErrors.size > 0) setStatus("Fix the highlighted fields to save.", "error");
   else if (dirty) setStatus("Unsaved changes.");
+  markPageErrors();
+}
+
+const OVERRIDE_PAGE = "1Password";
+/** The page shown in the form. Kept across redraws (save, revert) so the view does not jump. */
+let currentPage = SECTIONS[0].title;
+const pageViews = new Map<string, { tab: HTMLButtonElement; block: HTMLElement; paths: string[] }>();
+
+function showPage(title: string): void {
+  currentPage = title;
+  for (const [name, view] of pageViews) {
+    const active = name === title;
+    view.block.hidden = !active;
+    view.tab.classList.toggle("active", active);
+    view.tab.setAttribute("aria-selected", String(active));
+  }
+  document.querySelector(".settings-pages")?.scrollTo(0, 0);
+}
+
+/** A field with an error may be on a page that is not shown, so its tab is marked. */
+function markPageErrors(): void {
+  for (const view of pageViews.values()) {
+    const hasError = view.paths.some((path) => inputErrors.has(path) || saveErrors.has(path));
+    view.tab.classList.toggle("has-error", hasError);
+  }
+}
+
+/** After a rejected save, show the first page with an error unless the current one has one. */
+function showPageWithError(): void {
+  markPageErrors();
+  if (pageViews.get(currentPage)?.tab.classList.contains("has-error")) return;
+  for (const [name, view] of pageViews) {
+    if (view.tab.classList.contains("has-error")) {
+      showPage(name);
+      return;
+    }
+  }
 }
 
 function renderForm(): void {
   fieldRenderers.clear();
-  const page = el("div", { className: "settings-form" });
-  page.append(
+  usageUpdaters.length = 0;
+  pageViews.clear();
+  const nav = el("nav", { className: "settings-nav" });
+  nav.setAttribute("role", "tablist");
+  const pages = el("div", { className: "settings-pages" }, [
     el("p", { className: "settings-path" }, [
       "Editing ",
       el("code", { textContent: snapshot.path }),
       ". Changes apply the next time Astragal starts.",
     ]),
-  );
+  ]);
+  const addPage = (title: string, heading: string, children: HTMLElement[], paths: string[]) => {
+    const block = el("section", {}, [el("h2", { textContent: heading }), ...children]);
+    const tab = button(title, () => showPage(title), "settings-tab");
+    tab.setAttribute("role", "tab");
+    nav.append(tab);
+    pages.append(block);
+    pageViews.set(title, { tab, block, paths });
+  };
   for (const section of SECTIONS) {
-    const block = el("section", {}, [el("h2", { textContent: section.title })]);
-    if (section.note) block.append(el("p", { className: "section-note", textContent: section.note }));
-    for (const field of section.fields) block.append(renderField(field));
-    page.append(block);
+    const children: HTMLElement[] = [];
+    if (section.note) children.push(el("p", { className: "section-note", textContent: section.note }));
+    for (const field of section.fields) children.push(renderField(field));
+    addPage(section.title, section.title, children, section.fields.map((field) => field.path));
   }
-  page.append(
-    el("section", {}, [
-      el("h2", { textContent: "1Password (config_override_command)" }),
-      renderOverrideCommand(),
-    ]),
-  );
-  root.replaceChildren(page);
+  addPage(OVERRIDE_PAGE, "1Password (config_override_command)", [renderOverrideCommand()], [OVERRIDE_PATH]);
+  root.replaceChildren(el("div", { className: "settings-layout" }, [nav, pages]));
+  showPage(pageViews.has(currentPage) ? currentPage : SECTIONS[0].title);
+  markPageErrors();
 }
 
 function renderUnreadable(): void {
@@ -891,8 +1126,8 @@ async function save(): Promise<void> {
   const request = {
     config: draft,
     override_command: overrideCommand,
-    ai_api_key: secretChanges["ai.api_key"] ?? { action: "keep" },
-    tab_summary_api_key: secretChanges["tab_summary.api_key"] ?? { action: "keep" },
+    anthropic_api_key: secretChanges["ai_tools.anthropic.api_key"] ?? { action: "keep" },
+    openai_api_key: secretChanges["ai_tools.openai.api_key"] ?? { action: "keep" },
   };
   try {
     const outcome = await invoke<SaveOutcome>("settings_save", { request });
@@ -903,6 +1138,8 @@ async function save(): Promise<void> {
     if (typeof error === "object" && error.kind === "invalid") {
       for (const item of error.errors) saveErrors.set(item.path, item.message);
       for (const render of fieldRenderers.values()) render();
+      for (const update of usageUpdaters) update();
+      showPageWithError();
       setStatus("Not saved: fix the highlighted fields.", "error");
     } else {
       setStatus(`Not saved: ${describeSaveError(e)}`, "error");
@@ -930,6 +1167,7 @@ async function reload(): Promise<void> {
   } else {
     renderForm();
     setStatus("");
+    void detectTools();
   }
   updateSaveButton();
 }

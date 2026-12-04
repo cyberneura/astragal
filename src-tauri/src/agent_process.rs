@@ -18,6 +18,23 @@ pub enum Agent {
     Claude,
     Codex,
 }
+
+impl Agent {
+    /// Available AI Tools のどのツールか。
+    fn tool(self) -> crate::config::TabSummaryProvider {
+        match self {
+            Agent::Claude => crate::config::TabSummaryProvider::ClaudeCode,
+            Agent::Codex => crate::config::TabSummaryProvider::Codex,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
+        }
+    }
+}
 use tauri::{AppHandle, Emitter, Manager};
 
 // 終了を促してから強制終了に切り替えるまでの猶予
@@ -198,7 +215,17 @@ pub async fn agent_start(
     if !std::path::Path::new(&cwd).is_absolute() || !std::path::Path::new(&cwd).is_dir() {
         return Err("Choose an existing absolute working directory".into());
     }
-    let argv = agent_argv(agent);
+    let argv = {
+        let config = &app_handle.state::<super::AppState>().config.config;
+        let tool = agent.tool();
+        if !config.tool_enabled(tool) {
+            return Err(format!(
+                "{} is turned off in Settings > Available AI Tools",
+                agent.label()
+            ));
+        }
+        agent_argv(agent, config.tool_command(tool).as_deref())
+    };
     let state = app_handle.state::<AgentState>();
     // 世代の検査から登録までロックを握り続ける。起動してから登録するまでの間に stop_all
     // (ページの初期化・アプリの終了) が走ると、一覧に無いそのプロセスを止められない
@@ -283,8 +310,9 @@ pub async fn agent_start(
     Ok(AgentStarted { cwd: Some(cwd) })
 }
 
-fn agent_argv(agent: Agent) -> Vec<String> {
-    match agent {
+/// `command` は Available AI Tools の CLI command (パスか名前)。None なら claude / codex。
+fn agent_argv(agent: Agent, command: Option<&str>) -> Vec<String> {
+    let mut argv: Vec<String> = match agent {
         Agent::Claude => [
             "claude",
             "-p",
@@ -304,7 +332,13 @@ fn agent_argv(agent: Agent) -> Vec<String> {
             .into_iter()
             .map(String::from)
             .collect(),
+    };
+    if let Some(command) = command {
+        argv[0] = crate::config::expand_tilde(command)
+            .to_string_lossy()
+            .into_owned();
     }
+    argv
 }
 
 // Preserve the JSON pipes while the login shell loads the user's CLI/node PATH.
@@ -391,9 +425,13 @@ mod tests {
     use super::*;
     #[test]
     fn agents_use_json_protocols_without_bypassing_permissions() {
-        let claude = agent_argv(Agent::Claude);
+        let claude = agent_argv(Agent::Claude, None);
         assert!(claude.contains(&"stream-json".into()));
         assert!(!claude.iter().any(|a| a.contains("dangerously")));
-        assert_eq!(agent_argv(Agent::Codex), ["codex", "app-server"]);
+        assert_eq!(agent_argv(Agent::Codex, None), ["codex", "app-server"]);
+        assert_eq!(
+            agent_argv(Agent::Codex, Some("/opt/codex")),
+            ["/opt/codex", "app-server"]
+        );
     }
 }
