@@ -1,6 +1,7 @@
 mod about;
 mod agent_process;
 mod ai;
+mod ai_tools;
 mod chat_window;
 mod cli;
 mod command_suggest;
@@ -187,6 +188,15 @@ fn get_config(app: AppHandle) -> FrontendConfig {
     }
 }
 
+/// AI の機能が使う設定と、CLI をログインシェル越しに起動するためのシェル。
+/// State は await を跨いで持てないので、先に複製して取り出す
+fn app_config(app: &AppHandle) -> (config::Config, std::path::PathBuf) {
+    let state = app.state::<AppState>();
+    let config = state.config.config.clone();
+    let shell = config.shell.resolve_command();
+    (config, shell)
+}
+
 /// タブ名と要約を作る (tab_summary.rs)。`content` はフロントが切り出したタブの末尾の行、
 /// `other_titles` は他のタブの今の名前 (重ならないようにするため)。
 #[tauri::command]
@@ -196,16 +206,8 @@ async fn tab_summary_generate(
     other_titles: Vec<String>,
 ) -> Result<tab_summary::TabSummary, String> {
     // State は await を跨いで持てないので、使う値を先に取り出す
-    let (summary_config, ai_config, shell) = {
-        let state = app.state::<AppState>();
-        let config = &state.config.config;
-        (
-            config.tab_summary.clone(),
-            config.ai.clone(),
-            config.shell.resolve_command(),
-        )
-    };
-    tab_summary::generate(&summary_config, &ai_config, &shell, &content, &other_titles).await
+    let (config, shell) = app_config(&app);
+    tab_summary::generate(&config, &shell, &content, &other_titles).await
 }
 
 /// ↓ キーのコマンド提案 (command_suggest.rs)。`turns` はフロントが選んだ直近の完了した
@@ -217,25 +219,8 @@ async fn command_suggest_generate(
     cwd: Option<String>,
     turns: Vec<String>,
 ) -> Result<Option<String>, String> {
-    let (suggest_config, summary_config, ai_config, shell) = {
-        let state = app.state::<AppState>();
-        let config = &state.config.config;
-        (
-            config.command_suggest.clone(),
-            config.tab_summary.clone(),
-            config.ai.clone(),
-            config.shell.resolve_command(),
-        )
-    };
-    command_suggest::suggest(
-        &suggest_config,
-        &summary_config,
-        &ai_config,
-        &shell,
-        cwd.as_deref(),
-        &turns,
-    )
-    .await
+    let (config, shell) = app_config(&app);
+    command_suggest::suggest(&config, &shell, cwd.as_deref(), &turns).await
 }
 
 /// Ask AI: 依頼からシェルコマンドを 1 行作ってもらう。打ち込みはフロントが行い、
@@ -246,16 +231,7 @@ async fn ai_suggest_command(
     request: String,
     selection: Option<String>,
 ) -> Result<ai::Suggestion, String> {
-    // State は await を跨いで持てないので、使う値を先に取り出す
-    let (ai_config, tab_summary_config, shell_path) = {
-        let state = app.state::<AppState>();
-        let config = &state.config.config;
-        (
-            config.ai.clone(),
-            config.tab_summary.clone(),
-            config.shell.resolve_command(),
-        )
-    };
+    let (config, shell_path) = app_config(&app);
     let shell = shell_label(&shell_path);
     let host_os = if cfg!(target_os = "windows") {
         "Windows"
@@ -266,8 +242,7 @@ async fn ai_suggest_command(
     };
     let (os, shell) = ai_environment(host_os, &shell);
     ai::suggest_command(
-        &ai_config,
-        &tab_summary_config,
+        &config,
         &shell_path,
         &os,
         &shell,
@@ -1323,8 +1298,8 @@ fn show_settings_window(app: &AppHandle) -> Result<(), String> {
         tauri::WebviewUrl::App("settings.html".into()),
     )
     .title("Astragal Settings")
-    .inner_size(720.0, 760.0)
-    .min_inner_size(520.0, 400.0)
+    .inner_size(860.0, 760.0)
+    .min_inner_size(640.0, 400.0)
     .theme(Some(tauri::Theme::Dark))
     .background_color(tauri::window::Color(0x11, 0x11, 0x11, 0xff))
     .visible(false)
@@ -1409,6 +1384,25 @@ fn settings_open_file(window: WebviewWindow) -> Result<(), String> {
     window
         .opener()
         .open_path(path.display().to_string(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// Available AI Tools: CLI のツールが見つかるか (ai_tools.rs)。`request` は入力中の CLI command
+#[tauri::command]
+async fn settings_detect_tools(
+    window: WebviewWindow,
+    request: ai_tools::DetectRequest,
+) -> Result<ai_tools::DetectResult, String> {
+    require_settings_window(&window)?;
+    let shell = window
+        .app_handle()
+        .state::<AppState>()
+        .config
+        .config
+        .shell
+        .resolve_command();
+    tauri::async_runtime::spawn_blocking(move || ai_tools::detect(&request, &shell))
+        .await
         .map_err(|e| e.to_string())
 }
 
@@ -2198,6 +2192,7 @@ pub fn run() {
             settings_test_override,
             settings_open_file,
             settings_restart,
+            settings_detect_tools,
             request_small_anchor,
             create_terminal,
             pending_launches,

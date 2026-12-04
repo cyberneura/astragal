@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::config::{self, AiConfig, TabSummaryConfig, TabSummaryProvider};
+use crate::config::{self, Config, TabSummaryProvider};
 
 /// タブ名の最大幅 (半角 = 1、全角 = 2 で数える)。全角 10 文字 / 半角 20 文字。
 const TITLE_MAX_WIDTH: usize = 20;
@@ -60,7 +60,8 @@ struct RawSummary {
 }
 
 /// model が空の時に使うモデル。None は「CLI の既定に任せる」。
-fn default_model(provider: TabSummaryProvider) -> Option<&'static str> {
+/// タブ要約・コマンド提案の既定で、Ask AI も anthropic 以外ではこれを使う。
+pub(crate) fn default_model(provider: TabSummaryProvider) -> Option<&'static str> {
     match provider {
         // 名前と 1〜2 文の要約なので、速くて利用枠の消費が少ないモデルにする
         TabSummaryProvider::ClaudeCode => Some("haiku"),
@@ -71,13 +72,83 @@ fn default_model(provider: TabSummaryProvider) -> Option<&'static str> {
     }
 }
 
-fn model(config: &TabSummaryConfig) -> Option<String> {
-    let model = config.model.trim();
-    if model.is_empty() {
-        default_model(config.provider).map(str::to_string)
-    } else {
-        Some(model.to_string())
+/// provider を 1 回呼ぶのに要るもの。`provider_call` が Available AI Tools と機能の設定から作る。
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ProviderCall {
+    pub provider: TabSummaryProvider,
+    /// None は CLI の既定に任せる
+    pub model: Option<String>,
+    /// CLI の provider で起動するコマンド。None なら claude / codex / fm
+    pub command: Option<String>,
+    /// API の provider のキー
+    pub api_key: Option<String>,
+}
+
+/// API キーをログやパニックのメッセージに出さないよう、Debug では伏せる。
+impl std::fmt::Debug for ProviderCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderCall")
+            .field("provider", &self.provider)
+            .field("model", &self.model)
+            .field("command", &self.command)
+            .field("api_key", &self.api_key.as_ref().map(|_| "***"))
+            .finish()
     }
+}
+
+fn provider_name(provider: TabSummaryProvider) -> &'static str {
+    match provider {
+        TabSummaryProvider::ClaudeCode => "Claude Code",
+        TabSummaryProvider::Codex => "Codex",
+        TabSummaryProvider::Fm => "Apple Foundation Models",
+        TabSummaryProvider::Anthropic => "The Anthropic API",
+        TabSummaryProvider::OpenAi => "The OpenAI API",
+    }
+}
+
+/// 機能 (タブ要約・コマンド提案・Ask AI) が provider を呼ぶ設定を作る。
+///
+/// モデルは機能の model → ツールの既定 → `default_model` (機能ごとの既定) の順。
+pub(crate) fn provider_call(
+    config: &Config,
+    provider: TabSummaryProvider,
+    feature_model: &str,
+    default_model: Option<&str>,
+) -> Result<ProviderCall, String> {
+    if !config.tool_enabled(provider) {
+        return Err(format!(
+            "{} is turned off in Settings > Available AI Tools.",
+            provider_name(provider)
+        ));
+    }
+    let api_key = match provider {
+        TabSummaryProvider::Anthropic | TabSummaryProvider::OpenAi => {
+            let env = if provider == TabSummaryProvider::Anthropic {
+                "ANTHROPIC_API_KEY"
+            } else {
+                "OPENAI_API_KEY"
+            };
+            Some(config.api_key(provider).ok_or_else(|| {
+                format!(
+                    "{} has no API key. Set it in Settings > Available AI Tools, or the {env} \
+                     environment variable.",
+                    provider_name(provider)
+                )
+            })?)
+        }
+        _ => None,
+    };
+    let model = Some(feature_model.trim())
+        .filter(|model| !model.is_empty())
+        .or(config.tool_model(provider))
+        .or(default_model)
+        .map(str::to_string);
+    Ok(ProviderCall {
+        provider,
+        model,
+        command: config.tool_command(provider),
+        api_key,
+    })
 }
 
 fn instructions(other_titles: &[String]) -> String {
@@ -275,22 +346,15 @@ struct CliInvocation {
     output_file: Option<PathBuf>,
 }
 
-fn cli_invocation(
-    config: &TabSummaryConfig,
-    model: Option<&str>,
-    workdir: &Path,
-) -> Option<CliInvocation> {
-    let command = config.command.trim();
-    let program = |default: &str| {
-        if command.is_empty() {
-            default.to_string()
-        } else {
-            config::expand_tilde(command).to_string_lossy().into_owned()
-        }
+fn cli_invocation(call: &ProviderCall, workdir: &Path) -> Option<CliInvocation> {
+    let model = call.model.as_deref();
+    let program = |default: &str| match call.command.as_deref() {
+        Some(command) => config::expand_tilde(command).to_string_lossy().into_owned(),
+        None => default.to_string(),
     };
     let mut args: Vec<String> = Vec::new();
     let mut output_file = None;
-    let program = match config.provider {
+    let program = match call.provider {
         TabSummaryProvider::ClaudeCode => {
             // ツールは全部切る (`--tools ""`)。MCP も読まず、セッションも残さない。
             // user / project の設定 (フックを含む) も読まない
@@ -396,7 +460,7 @@ fn cli_invocation(
 /// Claude Code / Codex は node で動くので、GUI アプリの最小の PATH では node が見つからない
 /// ことがある (asdf / nvm 等)。zsh / bash ならログインシェル越しに起動して、ユーザーの
 /// PATH で探させる。コマンド名と引数は `"$@"` で渡すので、シェルに解釈はさせない。
-fn login_shell_wrapper(shell: &Path) -> Option<PathBuf> {
+pub(crate) fn login_shell_wrapper(shell: &Path) -> Option<PathBuf> {
     if cfg!(windows) {
         return None;
     }
@@ -646,15 +710,13 @@ fn anthropic_reply(value: &Value) -> Result<String, String> {
 /// CLI の provider は全部のツールを切り、生成ごとの空の作業ディレクトリで起動する
 /// (`cli_invocation`)。起動は `CLI_LOCK` で 1 本ずつにする。
 pub(crate) async fn ask(
-    config: &TabSummaryConfig,
-    ai: &AiConfig,
+    call: &ProviderCall,
     shell: &Path,
     instructions: &str,
     content: &str,
 ) -> Result<String, String> {
     ask_with(
-        config,
-        ai,
+        call,
         shell,
         instructions,
         &user_message(content),
@@ -667,29 +729,24 @@ pub(crate) async fn ask(
 /// `lock` があれば CLI の起動をそれで直列にする。Ask AI は `None` を渡す: 対話中なので、
 /// 裏で走るタブ要約の生成や、Esc で取り消した前の依頼 (どちらも最大 `TIMEOUT`) を待たせない
 pub(crate) async fn ask_with(
-    config: &TabSummaryConfig,
-    ai: &AiConfig,
+    call: &ProviderCall,
     shell: &Path,
     instructions: &str,
     message: &str,
     lock: Option<&'static Mutex<()>>,
 ) -> Result<String, String> {
-    let model = model(config);
-    match config.provider {
+    match call.provider {
         TabSummaryProvider::OpenAi | TabSummaryProvider::Anthropic => {
-            let api_key = config.resolve_api_key(ai).ok_or_else(|| {
-                "No API key for the provider. Set tab_summary.api_key in the config file."
-                    .to_string()
-            })?;
-            let model = model.unwrap_or_default();
-            if config.provider == TabSummaryProvider::OpenAi {
-                ask_openai(&api_key, &model, instructions, message).await
+            let api_key = call.api_key.as_deref().unwrap_or_default();
+            let model = call.model.as_deref().unwrap_or_default();
+            if call.provider == TabSummaryProvider::OpenAi {
+                ask_openai(api_key, model, instructions, message).await
             } else {
-                ask_anthropic(&api_key, &model, instructions, message).await
+                ask_anthropic(api_key, model, instructions, message).await
             }
         }
         _ => {
-            let config = config.clone();
+            let call = call.clone();
             let shell = shell.to_path_buf();
             let prompt = format!("{instructions}\n\n{message}");
             tauri::async_runtime::spawn_blocking(move || {
@@ -699,7 +756,7 @@ pub(crate) async fn ask_with(
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                 });
                 let workdir = TempDir::new()?;
-                let invocation = cli_invocation(&config, model.as_deref(), &workdir.0)
+                let invocation = cli_invocation(&call, &workdir.0)
                     .ok_or_else(|| "This provider is not a command.".to_string())?;
                 run_cli(&invocation, &shell, &prompt)
             })
@@ -713,16 +770,22 @@ pub(crate) async fn ask_with(
 ///
 /// `shell` は CLI をログインシェル越しに起動するために使う (`login_shell_wrapper`)。
 pub async fn generate(
-    config: &TabSummaryConfig,
-    ai: &AiConfig,
+    config: &Config,
     shell: &Path,
     content: &str,
     other_titles: &[String],
 ) -> Result<TabSummary, String> {
-    if !config.enabled {
+    let summary = &config.tab_summary;
+    if !summary.enabled {
         return Err("Tab summaries are turned off (tab_summary.enabled).".to_string());
     }
-    let max_chars = if config.provider == TabSummaryProvider::Fm {
+    let call = provider_call(
+        config,
+        summary.provider,
+        &summary.model,
+        default_model(summary.provider),
+    )?;
+    let max_chars = if summary.provider == TabSummaryProvider::Fm {
         FM_CONTENT_MAX_CHARS
     } else {
         CONTENT_MAX_CHARS
@@ -731,7 +794,7 @@ pub async fn generate(
     if content.is_empty() {
         return Err("The tab has no text yet.".to_string());
     }
-    let reply = ask(config, ai, shell, &instructions(other_titles), content).await?;
+    let reply = ask(&call, shell, &instructions(other_titles), content).await?;
     parse_reply(&reply, other_titles)
 }
 
@@ -862,14 +925,16 @@ mod tests {
     #[test]
     fn claude_code_requires_sandbox_without_tools() {
         // Arrange
-        let config = TabSummaryConfig {
-            provider: TabSummaryProvider::ClaudeCode,
-            ..TabSummaryConfig::default()
-        };
+        let call = provider_call(
+            &Config::default(),
+            TabSummaryProvider::ClaudeCode,
+            "",
+            default_model(TabSummaryProvider::ClaudeCode),
+        )
+        .unwrap();
 
         // Act
-        let invocation =
-            cli_invocation(&config, model(&config).as_deref(), Path::new("/tmp/x")).unwrap();
+        let invocation = cli_invocation(&call, Path::new("/tmp/x")).unwrap();
 
         // Assert
         assert_eq!(invocation.program, "claude");
@@ -900,15 +965,16 @@ mod tests {
     #[test]
     fn codex_requires_read_only_sandbox_without_shell_and_reads_the_reply_file() {
         // Arrange
-        let config = TabSummaryConfig {
-            provider: TabSummaryProvider::Codex,
-            command: "/opt/codex".to_string(),
-            ..TabSummaryConfig::default()
-        };
+        let call = provider_call(
+            &config("ai_tools:\n  codex:\n    command: /opt/codex\n"),
+            TabSummaryProvider::Codex,
+            "",
+            default_model(TabSummaryProvider::Codex),
+        )
+        .unwrap();
 
         // Act
-        let invocation =
-            cli_invocation(&config, model(&config).as_deref(), Path::new("/tmp/x")).unwrap();
+        let invocation = cli_invocation(&call, Path::new("/tmp/x")).unwrap();
 
         // Assert
         assert_eq!(invocation.program, "/opt/codex");
@@ -946,30 +1012,73 @@ mod tests {
         );
     }
 
-    #[test]
-    fn api_providers_are_not_commands() {
-        // Arrange
-        let config = TabSummaryConfig {
-            provider: TabSummaryProvider::OpenAi,
-            ..TabSummaryConfig::default()
-        };
-
-        // Act / Assert
-        assert_eq!(cli_invocation(&config, None, Path::new("/tmp/x")), None);
-        assert_eq!(model(&config).as_deref(), Some("gpt-6-luna"));
+    fn config(yaml: &str) -> Config {
+        serde_yaml::from_str(yaml).expect("should parse")
     }
 
     #[test]
-    fn configured_model_wins_over_the_default() {
+    fn api_providers_are_not_commands() {
         // Arrange
-        let config = TabSummaryConfig {
-            provider: TabSummaryProvider::Anthropic,
-            model: " claude-sonnet-5-5 ".to_string(),
-            ..TabSummaryConfig::default()
+        let call = provider_call(
+            &config("ai_tools:\n  openai:\n    api_key: sk-o\n"),
+            TabSummaryProvider::OpenAi,
+            "",
+            default_model(TabSummaryProvider::OpenAi),
+        )
+        .unwrap();
+
+        // Act / Assert
+        assert_eq!(cli_invocation(&call, Path::new("/tmp/x")), None);
+        assert_eq!(call.model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(call.api_key.as_deref(), Some("sk-o"));
+    }
+
+    #[test]
+    fn feature_model_wins_over_the_tool_model_and_the_default() {
+        // Arrange
+        let config = config("ai_tools:\n  claude_code:\n    model: sonnet\n");
+        let call = |feature: &str| {
+            provider_call(&config, TabSummaryProvider::ClaudeCode, feature, Some("haiku"))
+                .unwrap()
+                .model
         };
 
         // Act / Assert
-        assert_eq!(model(&config).as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(call(" opus ").as_deref(), Some("opus"));
+        assert_eq!(call("").as_deref(), Some("sonnet"));
+        let plain = provider_call(&Config::default(), TabSummaryProvider::ClaudeCode, "", Some("haiku"));
+        assert_eq!(plain.unwrap().model.as_deref(), Some("haiku"));
+    }
+
+    #[test]
+    fn a_tool_turned_off_cannot_be_called() {
+        // Arrange
+        let config = config("ai_tools:\n  codex:\n    enabled: false\n");
+
+        // Act
+        let result = provider_call(&config, TabSummaryProvider::Codex, "", None);
+
+        // Assert
+        let message = result.unwrap_err();
+        assert!(message.contains("Codex is turned off"), "{message}");
+    }
+
+    #[test]
+    fn api_key_is_hidden_in_debug_output() {
+        // Arrange
+        let call = provider_call(
+            &config("ai_tools:\n  anthropic:\n    api_key: sk-secret-value\n"),
+            TabSummaryProvider::Anthropic,
+            "",
+            None,
+        )
+        .unwrap();
+
+        // Act
+        let debug = format!("{call:?}");
+
+        // Assert
+        assert!(!debug.contains("sk-secret-value"), "{debug}");
     }
 
     #[test]

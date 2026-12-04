@@ -343,7 +343,14 @@ async function start(c: Conversation, resume: string | null = null): Promise<voi
     await invoke("agent_start", { id, generation, agent: c.provider, cwd: c.cwd });
     if (c.stopped || !conversations.has(c.session.id)) { await invoke("agent_stop", { id }); return; }
     c.protocol.start();
-  } catch (e) { note(c, `${String(e)}. Install and sign in to ${c.provider === "claude" ? "Claude Code" : "Codex"}, then choose New chat.`, true); }
+  } catch (e) {
+    const message = String(e);
+    // A tool turned off in Settings is not fixed by installing it
+    const hint = message.includes("Available AI Tools")
+      ? "Turn it on there, restart Astragal, then choose New chat."
+      : `Install and sign in to ${c.provider === "claude" ? "Claude Code" : "Codex"}, then choose New chat.`;
+    note(c, `${message}. ${hint}`, true);
+  }
   finally { c.starting = false; scheduleRender(); }
 }
 

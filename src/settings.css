@@ -65,6 +65,51 @@ h2 {
 
 section:first-of-type h2 { margin-top: 8px; }
 
+/* The form fills the window with a fixed list of pages on the left; only the page scrolls */
+#settings:has(> .settings-layout) {
+  padding: 0;
+  overflow: hidden;
+}
+
+.settings-layout {
+  display: flex;
+  height: 100%;
+}
+
+.settings-nav {
+  flex: none;
+  width: 180px;
+  overflow-y: auto;
+  padding: 12px 8px;
+  border-right: 1px solid #2a2a2a;
+  background: #161616;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav button.settings-tab {
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 5px 10px;
+  border-radius: 4px;
+}
+
+.settings-nav button.settings-tab:hover:not(.active) { background: #222; }
+.settings-nav button.settings-tab.active { background: #2f5fbf; color: #fff; }
+.settings-nav button.settings-tab.has-error::after { content: " •"; color: #ff7b72; }
+.settings-nav button.settings-tab.active.has-error::after { color: #ffd0cc; }
+
+.settings-pages {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 16px 20px 24px;
+}
+
+.settings-pages section h2 { margin-top: 12px; }
+
 .settings-path, .section-note, .field-help {
   color: #9a9a9a;
 }
@@ -102,6 +147,39 @@ fieldset.field-control {
 .field-unused {
   font-size: 12px;
   margin-top: 4px;
+}
+
+.field-group {
+  font-size: 14px;
+  margin: 0 0 8px;
+}
+
+.field.field-group-start {
+  margin-top: 24px;
+}
+
+.tool-status {
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.tool-status[data-state="found"] {
+  color: #7ee787;
+}
+
+.tool-status[data-state="interactive"] {
+  color: #e3b341;
+}
+
+.tool-status[data-state="missing"] {
+  color: #ff7b72;
+}
+
+/* Only the control is dimmed: the status says why, so it stays readable */
+.field.tool-missing .field-label,
+.field.tool-missing .field-help,
+.field.tool-missing .field-control {
+  opacity: 0.45;
 }
 
 .field-header {

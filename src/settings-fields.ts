@@ -163,13 +163,60 @@ export function askAiUses(providers: readonly string[]): UsedWhen {
   return (context) => featureUses(context, "ai", providers);
 }
 
+/** The tools of Available AI Tools (keys of `ai_tools`). */
+export type ToolId = "claude_code" | "codex" | "fm" | "anthropic" | "openai";
+
 /**
- * `ai.api_key` is also the fallback key of tab summaries and next-command suggestions when
- * they use anthropic (`TabSummaryConfig::resolve_api_key`), so it is in use while any of the
- * three features is on with anthropic.
+ * Whether a CLI tool was found (`settings_detect_tools`). `interactive`: only an interactive
+ * login shell finds it, so only agent chat (started through one) can use it. `unknown`: the
+ * lookup did not finish, which greys out nothing.
  */
-export const anthropicKeyInUse: UsedWhen = (context) =>
-  ["ai", "tab_summary", "command_suggest"].some((prefix) => featureUses(context, prefix, ["anthropic"]));
+export interface ToolStatus {
+  state: "found" | "interactive" | "missing" | "unknown";
+  message: string;
+}
+
+/** The tool is turned on in Available AI Tools. */
+export function toolOn(tool: ToolId): UsedWhen {
+  return (context) => valueIs(context, `ai_tools.${tool}.enabled`, (value) => value === true);
+}
+
+/** The tool a provider value of a feature uses (`agent_chat.provider` says `claude`). */
+export function providerTool(provider: string): ToolId | undefined {
+  switch (provider) {
+    case "claude":
+    case "claude-code":
+      return "claude_code";
+    case "codex":
+    case "fm":
+    case "anthropic":
+    case "openai":
+      return provider;
+    default:
+      return undefined;
+  }
+}
+
+export type Availability = { ok: true } | { ok: false; reason: string };
+
+/**
+ * Whether a feature can use the tool: it is turned on, and a CLI tool was not reported missing.
+ * `forAgentChat`: agent chat starts the CLI through an interactive shell, so `interactive` is
+ * enough for it. A missing API key is not checked here: the window cannot see the environment.
+ */
+export function toolAvailability(
+  tool: ToolId,
+  context: UsageContext,
+  status: ToolStatus | undefined,
+  forAgentChat = false,
+): Availability {
+  if (!toolOn(tool)(context)) return { ok: false, reason: "turned off in Available AI Tools" };
+  if (status?.state === "missing") return { ok: false, reason: "not installed" };
+  if (status?.state === "interactive" && !forAgentChat) {
+    return { ok: false, reason: "found only by an interactive shell" };
+  }
+  return { ok: true };
+}
 
 export function setPath(root: Record<string, unknown>, path: string, value: unknown): void {
   const parts = path.split(".");
@@ -186,8 +233,13 @@ export function setPath(root: Record<string, unknown>, path: string, value: unkn
 
 /** The YAML to put in 1Password for one secret, ready to paste into a note or field. */
 export function overrideYamlSnippet(path: string): string {
-  const [section, key] = path.split(".");
-  return `${section}:\n  ${key}: "<paste the API key here>"\n`;
+  const parts = path.split(".");
+  return parts
+    .map((part, depth) => {
+      const indent = "  ".repeat(depth);
+      return depth === parts.length - 1 ? `${indent}${part}: "<paste the API key here>"\n` : `${indent}${part}:\n`;
+    })
+    .join("");
 }
 
 export const OP_READ_EXAMPLE = 'op read "op://<vault>/<item>/<field>"';

@@ -25,7 +25,8 @@ Code comments are still in Japanese at the moment. cyberneura's other public rep
 | `src/links.ts` | Detecting URLs and opening them with Cmd+click |
 | `src-tauri/src/cli.rs` | Command-line arguments (`-e` / `--working-directory`), relaunching when started from a terminal, installing into `/usr/local/bin` |
 | `src/tabs.ts` | Tab management, Cmd key bindings, Ctrl+Tab tab cycling, Cmd+Shift+[ / ] tab moves, Cmd+K clear |
-| `src/ai.ts` / `src-tauri/src/ai.rs` | Cmd+I Ask AI (turns a request into a one-line shell command and pastes it at the prompt with the Anthropic API or the tab-summary providers. Disabled by default) |
+| `src/ai.ts` / `src-tauri/src/ai.rs` | Cmd+I Ask AI (turns a request into a one-line shell command and pastes it at the prompt with a tool from Available AI Tools. Disabled by default) |
+| `src-tauri/src/ai_tools.rs` | Settings' Available AI Tools: looks up whether the CLI tools exist (`settings_detect_tools`). The tool settings themselves are `ai_tools` in `config.rs` |
 | `src/tab-summary.ts` / `src-tauri/src/tab_summary.rs` | Automatic generation of tab names and summaries (when to send and display / launching the provider and shaping the reply. Disabled by default) |
 | `src/command-suggest.ts` / `src/command-suggest-state.ts` / `src-tauri/src/command_suggest.rs` | Down at an empty prompt suggests the next command (key handling and pasting / the pure checks / the prompt and reply parsing. Disabled by default) |
 | `src/remote-drop.ts` / `src-tauri/src/remote_drop.rs` | Dropping files onto a tab running ssh to send them with scp (drop zone and confirmation dialog / interpreting the ssh argv and building scp arguments) |
@@ -90,7 +91,7 @@ Design invariants:
   `settings::build_document` copies back "the value that was in the file" for just those keys on save
   (it does not write them back whatever the GUI sends). The override keys are those from startup, so
   even if the command changes, the list stays the old one until restart
-- **The values of API keys (`ai.api_key` / `tab_summary.api_key`) are not passed to the webview.**
+- **The values of API keys (`ai_tools.anthropic.api_key` / `ai_tools.openai.api_key`) are not passed to the webview.**
   The snapshot leaves them empty and returns only "whether it is in the file / whether it is overridden", and saving
   accepts `keep` / `set` / `clear`. Only text editing (`settings_read_text`) shows the file
   as is (it is read only when the user explicitly opens it)
@@ -110,12 +111,32 @@ Design invariants:
   `override_failure` into fixed text + exit code (the original error contains the full command and the child's stderr, which may include values)
 - The confirmation dialog is our own `<dialog>`, not `window.confirm` (confirm does not work in some webviews)
 - A field with `usedWhen` (a predicate in `settings-fields.ts`) is greyed out while the other settings make Astragal
-  ignore it: Ask AI's provider / model / effort / CLI command need `ai.enabled` and a provider that reads them.
-  **`ai.api_key` is not Ask AI's alone**: tab summaries and next-command suggestions on anthropic fall back to it
-  (`TabSummaryConfig::resolve_api_key`), so it stays enabled while any of the three is on with anthropic.
-  A condition on a key that `config_override_command` overrides counts as met (the window does not see that value).
+  ignore it: Ask AI's provider / model / effort need `ai.enabled` and a provider that reads them; a tool's model and
+  API key need the tool turned on. A condition on a key that `config_override_command` overrides counts as met
+  (the window does not see that value).
   The control sits in a `<fieldset>` that is disabled, which also disables the secret field's radios and buttons.
   The value stays in the draft and the file
+- **Available AI Tools** (`ai_tools`): one place for each tool's on/off, CLI command, API key and default model. The
+  features only pick a provider. Resolution is in `Config` (`tool_enabled` / `tool_command` / `tool_model` / `api_key`)
+  and `tab_summary::provider_call`, which refuses a tool turned off and builds the `ProviderCall` every feature uses
+  (model: feature → tool → feature default). Agent chat uses the same `command` and on/off
+  (`agent_process::agent_start`), not the model
+- The tool page looks the CLIs up when the form is drawn and 600 ms after a CLI command changes (`detectTools`, newer
+  lookups win). `ai_tools::detect` looks up as the features start them: first `<shell> -lc` (`run_cli`; no `.zshrc`),
+  then `-lic` (`pipe_command` of agent chat; not for fm, which agent chat does not start). Found only by the second →
+  `interactive`: agent chat may pick it, the others may not. `command -v` writes to fd 3 and the shell's own output
+  goes to /dev/null (dotfiles that print would otherwise be read as the path); the name is passed as `"$1"`. A miss
+  writes a marker line, so an EOF without it (the shell failed or exited first) is `unknown`, not `missing`. fd 3 is
+  read on a thread with the 10 s deadline, and the shell runs in its own process group that is killed afterwards:
+  a daemon started by the dotfiles can keep fd 3 open after the shell exits. An alias or function (`command -v`
+  prints no path; `exec "$@"` does not expand aliases) is `unknown`. Relative paths are refused: they resolve
+  against a different directory at run time. On Windows only `.exe` counts. A `found` tool is not re-checked with
+  `-lic`, so a `.zshrc` that removes its directory from `PATH` is not caught; editing `shell.command` does not
+  re-run the lookup (it uses the shell Astragal started with). A descendant that moves to another session and keeps
+  fd 3 open leaves the reader thread blocked (the result is still returned in time) `missing` greys out the checkbox and disables the option in the provider selects (the
+  selected one stays enabled and gets a warning); `unknown` (timeout) greys out nothing, and neither does a command
+  overridden by 1Password (the lookup sees only the file). API keys are not checked: the window cannot see the
+  environment variables
 - The Rust tests are unit tests in `settings.rs` (round trip, not writing back override keys, keep / set / clear for API keys,
   `.bak`, unreadable files, symlinks). The pure front-end helpers are tested by `pnpm test:settings`.
   **Not yet verified on a real machine** (as of 2026-11-17). This host has no GTK .so files and cargo test cannot link, so
@@ -321,7 +342,7 @@ The equivalent of Warp's natural-language command input. Design invariants:
 - The target tab and the selection are fixed when the bar opens, and the bar closes if the tab changes (`syncAiWithActiveTab`).
   This prevents sending another tab's selection or pasting into a tab that is not visible
 - The API key lives only on the Rust side; `FrontendConfig` receives only `ai_enabled`.
-  The Debug impl of `AiConfig` masks the key
+  The Debug impls of `ApiToolConfig` and `ProviderCall` mask the key
 - HTTP uses reqwest (0.13, already pulled in by tauri) with `native-tls`. The default rustls
   pulls in aws-lc-rs, which needs cmake / nasm for the Windows build, so it was avoided
 - The default model is `claude-opus-5` + `effort: low`. When changing models, models that do not accept effort, such as
@@ -330,16 +351,14 @@ The equivalent of Warp's natural-language command input. Design invariants:
   `tab_summary::ask_with`, so the CLIs keep the tab-summary invariants: all tools off, sandbox required, an empty
   temporary directory, user settings not read. The user's skills are therefore not loaded: skills need
   tools (Claude's Skill / Read, Codex's shell), and with tools the model could run commands itself, which breaks
-  "it does not execute". `AiConfig::provider_config` passes `tab_summary.api_key` only when `tab_summary` uses the
-  same provider (`ai.api_key` is an Anthropic key and is never sent elsewhere)
-- `ai.model` is empty by default and resolved per provider (`anthropic_model` for the API path, `default_model` in
-  `tab_summary.rs` for the rest). A fixed default would hand a Claude model name to Codex after switching providers
+  "it does not execute". The command, key and on/off come from Available AI Tools (`tab_summary::provider_call`)
+- `ai.model` is empty by default and resolved per provider: the tool's `model`, then `ai::default_model`
+  (`claude-opus-5` for anthropic, `tab_summary::default_model` for the rest). A fixed default would hand a Claude model
+  name to Codex after switching providers
 - Ask AI's CLI launches are not serialized (`ask_with(…, None)`). The shared `CLI_LOCK` would make the bar wait for a
   background tab summary, and any lock would make a resend after Esc wait for the cancelled request (each up to 120 seconds;
   the front end only stops showing a cancelled reply, the Rust side keeps running)
-- With `fm`, request + selection over 2,000 characters is refused before sending (`fits_provider`). An OpenAI key error
-  is rewritten in `ai.rs`, since the shared message points at `tab_summary.api_key`, which is used only when
-  `tab_summary` is also on openai
+- With `fm`, request + selection over 2,000 characters is refused before sending (`fits_provider`)
 - OpenCode is not a provider. `opencode run` has no OS sandbox, and the ACP support in `beckwell-ai-chat` is a chat
   engine whose tools are approved in the UI, which does not fit a one-shot call with every tool off
 
@@ -484,10 +503,8 @@ Down at an empty shell prompt sends the recent completed turns to a provider and
   characters keeping the first line (the command) and the tail, and the total to 8,000 (2,000 for fm); the newest
   turn always fits
 - **Providers reuse `tab_summary::ask`** (extracted from `tab_summary::generate`): the CLIs run with all tools off,
-  in an empty temporary directory, sandbox required, one at a time via `CLI_LOCK`. `CommandSuggestConfig::provider_config`
-  builds a `TabSummaryConfig` with this feature's provider / model / command, and `tab_summary.api_key`
-  **only when `tab_summary.provider` is the same** (otherwise an OpenAI key would be sent to Anthropic or vice versa).
-  There is no separate API key field (the Settings window's secret handling covers only `ai.api_key` / `tab_summary.api_key`)
+  in an empty temporary directory, sandbox required, one at a time via `CLI_LOCK`. The provider's command, key and
+  default model come from Available AI Tools (`tab_summary::provider_call`)
 - The webview receives only `enabled` / `context_turns`
 - `pnpm test:command-suggest` tests the two checks. **Not yet verified on a real machine**; the providers were not called
   from this feature (the same launcher as tab summaries)

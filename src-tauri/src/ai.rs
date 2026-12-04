@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
 
-use crate::config::{AiConfig, TabSummaryConfig, TabSummaryProvider};
+use crate::config::{Config, TabSummaryProvider, DEFAULT_AI_MODEL};
 use crate::tab_summary;
 
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
@@ -72,19 +72,20 @@ fn user_message(request: &str, selection: Option<&str>) -> String {
 }
 
 fn request_body(
-    config: &AiConfig,
+    model: &str,
+    effort: &str,
     os: &str,
     shell: &str,
     request: &str,
     selection: Option<&str>,
 ) -> Value {
     let mut body = json!({
-        "model": config.anthropic_model(),
+        "model": model,
         "max_tokens": MAX_TOKENS,
         "system": system_prompt(os, shell),
         "messages": [{ "role": "user", "content": user_message(request, selection) }],
     });
-    let effort = config.effort.trim();
+    let effort = effort.trim();
     if !effort.is_empty() {
         body["output_config"] = json!({ "effort": effort });
     }
@@ -190,18 +191,27 @@ fn fits_provider(
     Ok(())
 }
 
+/// Ask AI のモデルの既定。anthropic は 1 行のコマンドでも質を取って opus (effort は low)、
+/// 他はタブ要約と同じ既定
+fn default_model(provider: TabSummaryProvider) -> Option<&'static str> {
+    match provider {
+        TabSummaryProvider::Anthropic => Some(DEFAULT_AI_MODEL),
+        _ => tab_summary::default_model(provider),
+    }
+}
+
 /// `shell_path` は CLI の provider をログインシェル越しに起動するために使う
 /// (`tab_summary::login_shell_wrapper`)。`shell` はモデルに伝えるシェルの名前。
 pub async fn suggest_command(
-    config: &AiConfig,
-    tab_summary_config: &TabSummaryConfig,
+    config: &Config,
     shell_path: &Path,
     os: &str,
     shell: &str,
     request: &str,
     selection: Option<&str>,
 ) -> Result<Suggestion, String> {
-    if !config.enabled {
+    let ai = &config.ai;
+    if !ai.enabled {
         return Err("Ask AI is turned off. Set ai.enabled to true in the config file.".to_string());
     }
     let request = request.trim();
@@ -213,23 +223,16 @@ pub async fn suggest_command(
             "The selection is longer than {MAX_SELECTION_CHARS} characters. Select less text."
         ));
     }
-    if config.provider != TabSummaryProvider::Anthropic {
-        fits_provider(config.provider, request, selection)?;
-        let provider = config.provider_config(tab_summary_config);
-        if provider.provider == TabSummaryProvider::OpenAi
-            && provider.resolve_api_key(config).is_none()
-        {
-            // 共通処理の文言 (tab_summary.api_key を設定) は、tab_summary の provider が
-            // openai でない時は効かない
-            return Err(
-                "No OpenAI API key. Set the OPENAI_API_KEY environment variable, or use \
-                 openai for tab names and summaries too and set tab_summary.api_key."
-                    .to_string(),
-            );
-        }
+    fits_provider(ai.provider, request, selection)?;
+    let call = tab_summary::provider_call(
+        config,
+        ai.provider,
+        &ai.model,
+        default_model(ai.provider),
+    )?;
+    if ai.provider != TabSummaryProvider::Anthropic {
         let reply = tab_summary::ask_with(
-            &provider,
-            config,
+            &call,
             shell_path,
             &system_prompt(os, shell),
             &user_message(request, selection),
@@ -238,10 +241,8 @@ pub async fn suggest_command(
         .await?;
         return parse_reply(&reply);
     }
-    let api_key = config.resolve_api_key().ok_or_else(|| {
-        "No API key. Set ai.api_key in the config file or the ANTHROPIC_API_KEY environment variable."
-            .to_string()
-    })?;
+    let api_key = call.api_key.unwrap_or_default();
+    let model = call.model.unwrap_or_default();
 
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
@@ -251,7 +252,7 @@ pub async fn suggest_command(
         .post(API_URL)
         .header("x-api-key", api_key)
         .header("anthropic-version", API_VERSION)
-        .json(&request_body(config, os, shell, request, selection))
+        .json(&request_body(&model, &ai.effort, os, shell, request, selection))
         .send()
         .await
         .map_err(|e| format!("Could not reach the Anthropic API: {e}"))?;
@@ -340,16 +341,9 @@ mod tests {
 
     #[test]
     fn effort_is_sent_only_when_set() {
-        // Arrange
-        let with_effort = AiConfig::default();
-        let without_effort = AiConfig {
-            effort: String::new(),
-            ..AiConfig::default()
-        };
-
         // Act
-        let a = request_body(&with_effort, "macOS", "zsh", "list files", None);
-        let b = request_body(&without_effort, "macOS", "zsh", "list files", None);
+        let a = request_body("claude-opus-5", "low", "macOS", "zsh", "list files", None);
+        let b = request_body("claude-opus-5", " ", "macOS", "zsh", "list files", None);
 
         // Assert
         assert_eq!(a["output_config"]["effort"], "low");
@@ -357,21 +351,11 @@ mod tests {
     }
 
     #[test]
-    fn empty_model_sends_the_anthropic_default() {
-        // Arrange
-        let unset = AiConfig::default();
-        let set = AiConfig {
-            model: " claude-sonnet-5-5 ".to_string(),
-            ..AiConfig::default()
-        };
-
-        // Act
-        let a = request_body(&unset, "macOS", "zsh", "list files", None);
-        let b = request_body(&set, "macOS", "zsh", "list files", None);
-
-        // Assert
-        assert_eq!(a["model"], "claude-opus-5");
-        assert_eq!(b["model"], "claude-sonnet-5-5");
+    fn anthropic_defaults_to_opus_and_the_others_to_the_summary_defaults() {
+        // Act / Assert
+        assert_eq!(default_model(TabSummaryProvider::Anthropic), Some("claude-opus-5"));
+        assert_eq!(default_model(TabSummaryProvider::ClaudeCode), Some("haiku"));
+        assert_eq!(default_model(TabSummaryProvider::Codex), None);
     }
 
     #[test]
