@@ -129,6 +129,19 @@ export function getPath(root: unknown, path: string): unknown {
   return node;
 }
 
+/** The values of another setting under which a field is read (Ask AI's API key: provider anthropic). */
+export interface UsedWhen {
+  path: string;
+  values: readonly string[];
+}
+
+/** Whether the field is read with the current values. Fields without a condition always are. */
+export function isInUse(usedWhen: UsedWhen | undefined, root: unknown): boolean {
+  if (!usedWhen) return true;
+  const value = getPath(root, usedWhen.path);
+  return typeof value === "string" && usedWhen.values.includes(value);
+}
+
 export function setPath(root: Record<string, unknown>, path: string, value: unknown): void {
   const parts = path.split(".");
   let node = root;

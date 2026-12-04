@@ -109,6 +109,9 @@ Design invariants:
   it does not show the serde message (which may contain values), only the key names. Execution failures are also turned by
   `override_failure` into fixed text + exit code (the original error contains the full command and the child's stderr, which may include values)
 - The confirmation dialog is our own `<dialog>`, not `window.confirm` (confirm does not work in some webviews)
+- A field with `usedWhen` (Ask AI's API key / effort / model / CLI command, keyed on `ai.provider`) is greyed out when
+  the selected provider does not read it. Its control sits in a `<fieldset>` that is disabled, which also disables the
+  secret field's radios and buttons. The value stays in the draft and the file; switch the provider back to edit it
 - The Rust tests are unit tests in `settings.rs` (round trip, not writing back override keys, keep / set / clear for API keys,
   `.bak`, unreadable files, symlinks). The pure front-end helpers are tested by `pnpm test:settings`.
   **Not yet verified on a real machine** (as of 2026-11-17). This host has no GTK .so files and cargo test cannot link, so

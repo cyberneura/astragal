@@ -88,6 +88,22 @@ pre { padding: 6px 8px; white-space: pre-wrap; flex: 1; }
   padding: 8px 0;
 }
 
+fieldset.field-control {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+/* The row is dimmed as a whole; the disabled controls inside are not dimmed a second time */
+.field.unused { opacity: 0.45; }
+.field.unused :disabled { opacity: 1; }
+
+.field-unused {
+  font-size: 12px;
+  margin-top: 4px;
+}
+
 .field-header {
   display: flex;
   align-items: baseline;

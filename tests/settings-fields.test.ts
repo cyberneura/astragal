@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   formatMap,
   getPath,
+  isInUse,
   isOverridden,
   keyName,
   parseLines,
@@ -114,4 +115,12 @@ test("paths read and write nested objects", () => {
   assert.equal(getPath(root, "font.size"), 15);
   assert.equal(getPath(root, "window.main.width"), 800);
   assert.equal(getPath(root, "missing.key"), undefined);
+});
+
+test("a field with usedWhen is in use only for the listed values", () => {
+  const usedWhen = { path: "ai.provider", values: ["anthropic"] };
+  assert.ok(isInUse(usedWhen, { ai: { provider: "anthropic" } }));
+  assert.ok(!isInUse(usedWhen, { ai: { provider: "claude-code" } }));
+  assert.ok(!isInUse(usedWhen, { ai: {} }));
+  assert.ok(isInUse(undefined, { ai: { provider: "claude-code" } }));
 });

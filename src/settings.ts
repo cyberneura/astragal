@@ -13,6 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   formatMap,
   getPath,
+  isInUse,
   isOverridden,
   OP_READ_EXAMPLE,
   overrideYamlSnippet,
@@ -20,6 +21,7 @@ import {
   parseMap,
   recordShortcut,
   setPath,
+  type UsedWhen,
 } from "./settings-fields.ts";
 
 type Config = Record<string, unknown>;
@@ -85,7 +87,11 @@ interface FieldSpec {
   kind: FieldKind;
   options?: Array<[string, string]>;
   placeholder?: string;
+  /** Greyed out unless another setting has one of these values */
+  usedWhen?: UsedWhen;
 }
+
+const ASK_AI_PROVIDER = "ai.provider";
 
 interface Section {
   title: string;
@@ -210,10 +216,36 @@ const SECTIONS: Section[] = [
           ["openai", "OpenAI API"],
         ],
       },
-      { path: "ai.api_key", label: "Anthropic API key", help: "For the anthropic provider. Empty uses the ANTHROPIC_API_KEY environment variable.", kind: "secret" },
-      { path: "ai.model", label: "Model", help: "Empty uses the provider's default (anthropic: claude-opus-5).", kind: "text", placeholder: "Default" },
-      { path: "ai.effort", label: "Effort", help: 'anthropic only. Sent as output_config.effort. Leave empty for models without effort (claude-haiku-4-5).', kind: "text" },
-      { path: "ai.command", label: "CLI command", help: "Path or name of claude / codex / fm. Empty uses the usual name.", kind: "text", placeholder: "Default" },
+      {
+        path: "ai.api_key",
+        label: "Anthropic API key",
+        help: "For the anthropic provider. Empty uses the ANTHROPIC_API_KEY environment variable.",
+        kind: "secret",
+        usedWhen: { path: ASK_AI_PROVIDER, values: ["anthropic"] },
+      },
+      {
+        path: "ai.model",
+        label: "Model",
+        help: "Empty uses the provider's default (anthropic: claude-opus-5). Not used by fm.",
+        kind: "text",
+        placeholder: "Default",
+        usedWhen: { path: ASK_AI_PROVIDER, values: ["anthropic", "claude-code", "codex", "openai"] },
+      },
+      {
+        path: "ai.effort",
+        label: "Effort",
+        help: "For the anthropic provider. Sent as output_config.effort. Leave empty for models without effort (claude-haiku-4-5).",
+        kind: "text",
+        usedWhen: { path: ASK_AI_PROVIDER, values: ["anthropic"] },
+      },
+      {
+        path: "ai.command",
+        label: "CLI command",
+        help: "Path or name of claude / codex / fm. Empty uses the usual name.",
+        kind: "text",
+        placeholder: "Default",
+        usedWhen: { path: ASK_AI_PROVIDER, values: ["claude-code", "codex", "fm"] },
+      },
     ],
   },
   {
@@ -308,6 +340,8 @@ const inputErrors = new Map<string, string>();
 /** Per-field errors returned by the last save. Cleared when the field changes. */
 const saveErrors = new Map<string, string>();
 const fieldRenderers = new Map<string, () => void>();
+/** Grey out or re-enable the fields with `usedWhen` after a value changes. */
+const usageUpdaters: Array<() => void> = [];
 let commentsConfirmed = false;
 let dirty = false;
 
@@ -395,6 +429,7 @@ function markChanged(path: string): void {
   dirty = true;
   saveErrors.delete(path);
   updateSaveButton();
+  for (const update of usageUpdaters) update();
 }
 
 function locked(path: string): boolean {
@@ -405,13 +440,15 @@ function locked(path: string): boolean {
 
 function renderField(spec: FieldSpec): HTMLElement {
   const row = el("div", { className: "field" });
-  const control = el("div", { className: "field-control" });
+  // A disabled fieldset disables every control inside, including the secret field's radios and buttons
+  const control = el("fieldset", { className: "field-control" });
   const error = el("p", { className: "field-error" });
   const isLocked = locked(spec.path);
   const labelText = el("span", { className: "field-label", textContent: spec.label });
   const header = el("div", { className: "field-header" }, [labelText]);
+  let reset: HTMLButtonElement | null = null;
   if (spec.kind !== "secret") {
-    const reset = button("Default", () => {
+    reset = button("Default", () => {
       setPath(draft, spec.path, defaultValue(spec.path));
       inputErrors.delete(spec.path);
       markChanged(spec.path);
@@ -445,6 +482,19 @@ function renderField(spec: FieldSpec): HTMLElement {
   };
   fieldRenderers.set(spec.path, rerender);
   rerender();
+  if (spec.usedWhen) {
+    const unusedNote = el("p", { className: "field-unused", textContent: "Not used with the selected provider." });
+    row.append(unusedNote);
+    const applyUsage = () => {
+      const inUse = isInUse(spec.usedWhen, draft);
+      row.classList.toggle("unused", !inUse);
+      control.disabled = !inUse;
+      if (reset) reset.disabled = isLocked || !inUse;
+      unusedNote.hidden = inUse;
+    };
+    usageUpdaters.push(applyUsage);
+    applyUsage();
+  }
   return row;
 }
 
@@ -803,6 +853,7 @@ function updateSaveButton(): void {
 
 function renderForm(): void {
   fieldRenderers.clear();
+  usageUpdaters.length = 0;
   const page = el("div", { className: "settings-form" });
   page.append(
     el("p", { className: "settings-path" }, [
