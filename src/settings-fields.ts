@@ -129,18 +129,47 @@ export function getPath(root: unknown, path: string): unknown {
   return node;
 }
 
-/** The values of another setting under which a field is read (Ask AI's API key: provider anthropic). */
-export interface UsedWhen {
-  path: string;
-  values: readonly string[];
+/**
+ * The draft and the keys `config_override_command` overrides. The window does not see the
+ * overridden values, so a condition on an overridden key counts as met (never grey out a
+ * field that may be in use).
+ */
+export interface UsageContext {
+  root: unknown;
+  overridden: readonly string[];
 }
 
-/** Whether the field is read with the current values. Fields without a condition always are. */
-export function isInUse(usedWhen: UsedWhen | undefined, root: unknown): boolean {
-  if (!usedWhen) return true;
-  const value = getPath(root, usedWhen.path);
-  return typeof value === "string" && usedWhen.values.includes(value);
+/** When a field is read. Fields without a condition always are. */
+export type UsedWhen = (context: UsageContext) => boolean;
+
+export function isInUse(usedWhen: UsedWhen | undefined, context: UsageContext): boolean {
+  return !usedWhen || usedWhen(context);
 }
+
+function valueIs(context: UsageContext, path: string, test: (value: unknown) => boolean): boolean {
+  return isOverridden(path, context.overridden) || test(getPath(context.root, path));
+}
+
+/** A feature is on (`<prefix>.enabled`) and uses one of these providers (`<prefix>.provider`). */
+function featureUses(context: UsageContext, prefix: string, providers: readonly string[]): boolean {
+  return (
+    valueIs(context, `${prefix}.enabled`, (value) => value === true) &&
+    valueIs(context, `${prefix}.provider`, (value) => typeof value === "string" && providers.includes(value))
+  );
+}
+
+/** Ask AI is on and uses one of these providers. */
+export function askAiUses(providers: readonly string[]): UsedWhen {
+  return (context) => featureUses(context, "ai", providers);
+}
+
+/**
+ * `ai.api_key` is also the fallback key of tab summaries and next-command suggestions when
+ * they use anthropic (`TabSummaryConfig::resolve_api_key`), so it is in use while any of the
+ * three features is on with anthropic.
+ */
+export const anthropicKeyInUse: UsedWhen = (context) =>
+  ["ai", "tab_summary", "command_suggest"].some((prefix) => featureUses(context, prefix, ["anthropic"]));
 
 export function setPath(root: Record<string, unknown>, path: string, value: unknown): void {
   const parts = path.split(".");

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   formatMap,
+  anthropicKeyInUse,
+  askAiUses,
   getPath,
   isInUse,
   isOverridden,
@@ -117,10 +119,31 @@ test("paths read and write nested objects", () => {
   assert.equal(getPath(root, "missing.key"), undefined);
 });
 
-test("a field with usedWhen is in use only for the listed values", () => {
-  const usedWhen = { path: "ai.provider", values: ["anthropic"] };
-  assert.ok(isInUse(usedWhen, { ai: { provider: "anthropic" } }));
-  assert.ok(!isInUse(usedWhen, { ai: { provider: "claude-code" } }));
-  assert.ok(!isInUse(usedWhen, { ai: {} }));
-  assert.ok(isInUse(undefined, { ai: { provider: "claude-code" } }));
+test("Ask AI fields are in use only while Ask AI is on with a listed provider", () => {
+  const cli = askAiUses(["claude-code", "codex", "fm"]);
+  const on = (provider: string) => ({ root: { ai: { enabled: true, provider } }, overridden: [] });
+  assert.ok(cli(on("codex")));
+  assert.ok(!cli(on("anthropic")));
+  assert.ok(!cli({ root: { ai: { enabled: false, provider: "codex" } }, overridden: [] }));
+  assert.ok(isInUse(undefined, on("anthropic")));
+});
+
+test("the Anthropic key stays in use while tab summaries or suggestions fall back to it", () => {
+  const off = { enabled: false, provider: "anthropic" };
+  const config = (ai: object, tab_summary: object, command_suggest: object) => ({
+    root: { ai, tab_summary, command_suggest },
+    overridden: [],
+  });
+  assert.ok(!anthropicKeyInUse(config({ enabled: true, provider: "claude-code" }, off, off)));
+  assert.ok(anthropicKeyInUse(config({ enabled: true, provider: "anthropic" }, off, off)));
+  assert.ok(anthropicKeyInUse(config({ enabled: false, provider: "claude-code" }, { enabled: true, provider: "anthropic" }, off)));
+  assert.ok(anthropicKeyInUse(config({ enabled: false }, off, { enabled: true, provider: "anthropic" })));
+  assert.ok(!anthropicKeyInUse(config({ enabled: false }, { enabled: true, provider: "codex" }, off)));
+});
+
+test("a condition on an overridden key counts as met", () => {
+  const context = { root: { ai: { enabled: false, provider: "codex" } }, overridden: ["ai.enabled"] };
+  assert.ok(askAiUses(["codex"])(context));
+  assert.ok(!askAiUses(["anthropic"])(context));
+  assert.ok(askAiUses(["anthropic"])({ ...context, overridden: ["ai"] }));
 });

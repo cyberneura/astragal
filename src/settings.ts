@@ -12,6 +12,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   formatMap,
+  anthropicKeyInUse,
+  askAiUses,
   getPath,
   isInUse,
   isOverridden,
@@ -87,11 +89,11 @@ interface FieldSpec {
   kind: FieldKind;
   options?: Array<[string, string]>;
   placeholder?: string;
-  /** Greyed out unless another setting has one of these values */
+  /** Greyed out while the other settings make Astragal ignore this field */
   usedWhen?: UsedWhen;
 }
 
-const ASK_AI_PROVIDER = "ai.provider";
+const ASK_AI_PROVIDERS = ["anthropic", "claude-code", "codex", "fm", "openai"];
 
 interface Section {
   title: string;
@@ -208,6 +210,7 @@ const SECTIONS: Section[] = [
         label: "Provider",
         help: "The Claude Code / Codex CLIs use your subscription and run without tools, in a sandbox; fm runs on the Mac. openai uses the API key of Tab names and summaries when that uses openai, otherwise OPENAI_API_KEY.",
         kind: "select",
+        usedWhen: askAiUses(ASK_AI_PROVIDERS),
         options: [
           ["anthropic", "Anthropic API"],
           ["claude-code", "Claude Code CLI"],
@@ -219,9 +222,9 @@ const SECTIONS: Section[] = [
       {
         path: "ai.api_key",
         label: "Anthropic API key",
-        help: "For the anthropic provider. Empty uses the ANTHROPIC_API_KEY environment variable.",
+        help: "For the anthropic provider. Also used by Tab names and summaries and Next-command suggestions on anthropic when they have no key of their own. Empty uses the ANTHROPIC_API_KEY environment variable.",
         kind: "secret",
-        usedWhen: { path: ASK_AI_PROVIDER, values: ["anthropic"] },
+        usedWhen: anthropicKeyInUse,
       },
       {
         path: "ai.model",
@@ -229,14 +232,14 @@ const SECTIONS: Section[] = [
         help: "Empty uses the provider's default (anthropic: claude-opus-5). Not used by fm.",
         kind: "text",
         placeholder: "Default",
-        usedWhen: { path: ASK_AI_PROVIDER, values: ["anthropic", "claude-code", "codex", "openai"] },
+        usedWhen: askAiUses(["anthropic", "claude-code", "codex", "openai"]),
       },
       {
         path: "ai.effort",
         label: "Effort",
         help: "For the anthropic provider. Sent as output_config.effort. Leave empty for models without effort (claude-haiku-4-5).",
         kind: "text",
-        usedWhen: { path: ASK_AI_PROVIDER, values: ["anthropic"] },
+        usedWhen: askAiUses(["anthropic"]),
       },
       {
         path: "ai.command",
@@ -244,7 +247,7 @@ const SECTIONS: Section[] = [
         help: "Path or name of claude / codex / fm. Empty uses the usual name.",
         kind: "text",
         placeholder: "Default",
-        usedWhen: { path: ASK_AI_PROVIDER, values: ["claude-code", "codex", "fm"] },
+        usedWhen: askAiUses(["claude-code", "codex", "fm"]),
       },
     ],
   },
@@ -483,10 +486,10 @@ function renderField(spec: FieldSpec): HTMLElement {
   fieldRenderers.set(spec.path, rerender);
   rerender();
   if (spec.usedWhen) {
-    const unusedNote = el("p", { className: "field-unused", textContent: "Not used with the selected provider." });
+    const unusedNote = el("p", { className: "field-unused", textContent: "Not used with the current settings." });
     row.append(unusedNote);
     const applyUsage = () => {
-      const inUse = isInUse(spec.usedWhen, draft);
+      const inUse = isInUse(spec.usedWhen, { root: draft, overridden: snapshot.overridden });
       row.classList.toggle("unused", !inUse);
       control.disabled = !inUse;
       if (reset) reset.disabled = isLocked || !inUse;
