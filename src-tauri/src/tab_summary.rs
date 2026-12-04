@@ -531,12 +531,12 @@ fn api_error(service: &str, status: reqwest::StatusCode, body: &str) -> String {
     }
 }
 
-fn openai_body(model: &str, instructions: &str, content: &str) -> Value {
+fn openai_body(model: &str, instructions: &str, message: &str) -> Value {
     json!({
         "model": model,
         "messages": [
             { "role": "developer", "content": instructions },
-            { "role": "user", "content": user_message(content) },
+            { "role": "user", "content": message },
         ],
         "max_completion_tokens": 400,
         // 名前と短い要約なので推論は要らない。推論が出力枠を使い切らないように切る
@@ -544,12 +544,12 @@ fn openai_body(model: &str, instructions: &str, content: &str) -> Value {
     })
 }
 
-fn anthropic_body(model: &str, instructions: &str, content: &str) -> Value {
+fn anthropic_body(model: &str, instructions: &str, message: &str) -> Value {
     json!({
         "model": model,
         "max_tokens": 1024,
         "system": instructions,
-        "messages": [{ "role": "user", "content": user_message(content) }],
+        "messages": [{ "role": "user", "content": message }],
     })
 }
 
@@ -578,16 +578,26 @@ async fn ask_openai(
     api_key: &str,
     model: &str,
     instructions: &str,
-    content: &str,
+    message: &str,
 ) -> Result<String, String> {
     let request = http_client()?.post(OPENAI_URL).bearer_auth(api_key);
     let value = post_json(
         "OpenAI",
         request,
-        &openai_body(model, instructions, content),
+        &openai_body(model, instructions, message),
     )
     .await?;
-    value["choices"][0]["message"]["content"]
+    openai_reply(&value)
+}
+
+/// 出力の上限で切れた応答は使わない。途中で切れたコマンドが 1 行に収まっていると、
+/// そのまま提案として貼られてしまう
+fn openai_reply(value: &Value) -> Result<String, String> {
+    let choice = &value["choices"][0];
+    if choice["finish_reason"] == "length" {
+        return Err("The model ran out of tokens before answering. Try again.".to_string());
+    }
+    choice["message"]["content"]
         .as_str()
         .map(str::to_string)
         .ok_or_else(|| "The OpenAI API returned no text.".to_string())
@@ -597,7 +607,7 @@ async fn ask_anthropic(
     api_key: &str,
     model: &str,
     instructions: &str,
-    content: &str,
+    message: &str,
 ) -> Result<String, String> {
     let request = http_client()?
         .post(ANTHROPIC_URL)
@@ -606,11 +616,20 @@ async fn ask_anthropic(
     let value = post_json(
         "Anthropic",
         request,
-        &anthropic_body(model, instructions, content),
+        &anthropic_body(model, instructions, message),
     )
     .await?;
-    if value["stop_reason"] == "refusal" {
-        return Err("The model declined the request.".to_string());
+    anthropic_reply(&value)
+}
+
+/// 拒否と、出力の上限で切れた応答はエラーにする (`openai_reply` と同じ理由)
+fn anthropic_reply(value: &Value) -> Result<String, String> {
+    match value["stop_reason"].as_str() {
+        Some("refusal") => return Err("The model declined the request.".to_string()),
+        Some("max_tokens") => {
+            return Err("The model ran out of tokens before answering. Try again.".to_string())
+        }
+        _ => {}
     }
     Ok(value["content"]
         .as_array()
@@ -633,6 +652,28 @@ pub(crate) async fn ask(
     instructions: &str,
     content: &str,
 ) -> Result<String, String> {
+    ask_with(
+        config,
+        ai,
+        shell,
+        instructions,
+        &user_message(content),
+        Some(&CLI_LOCK),
+    )
+    .await
+}
+
+/// `ask` の本体。利用者のメッセージ (`message`) は呼び出し側で組み立て済みのものをそのまま送る。
+/// `lock` があれば CLI の起動をそれで直列にする。Ask AI は `None` を渡す: 対話中なので、
+/// 裏で走るタブ要約の生成や、Esc で取り消した前の依頼 (どちらも最大 `TIMEOUT`) を待たせない
+pub(crate) async fn ask_with(
+    config: &TabSummaryConfig,
+    ai: &AiConfig,
+    shell: &Path,
+    instructions: &str,
+    message: &str,
+    lock: Option<&'static Mutex<()>>,
+) -> Result<String, String> {
     let model = model(config);
     match config.provider {
         TabSummaryProvider::OpenAi | TabSummaryProvider::Anthropic => {
@@ -642,20 +683,21 @@ pub(crate) async fn ask(
             })?;
             let model = model.unwrap_or_default();
             if config.provider == TabSummaryProvider::OpenAi {
-                ask_openai(&api_key, &model, instructions, content).await
+                ask_openai(&api_key, &model, instructions, message).await
             } else {
-                ask_anthropic(&api_key, &model, instructions, content).await
+                ask_anthropic(&api_key, &model, instructions, message).await
             }
         }
         _ => {
             let config = config.clone();
             let shell = shell.to_path_buf();
-            let prompt = format!("{instructions}\n\n{}", user_message(content));
+            let prompt = format!("{instructions}\n\n{message}");
             tauri::async_runtime::spawn_blocking(move || {
                 // 前の生成が panic しても錠は使い続ける (守っているのは起動の数だけ)
-                let _running = CLI_LOCK
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _running = lock.map(|lock| {
+                    lock.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                });
                 let workdir = TempDir::new()?;
                 let invocation = cli_invocation(&config, model.as_deref(), &workdir.0)
                     .ok_or_else(|| "This provider is not a command.".to_string())?;
@@ -953,10 +995,29 @@ mod tests {
     }
 
     #[test]
+    fn truncated_api_replies_are_errors() {
+        // Arrange
+        let openai_cut =
+            json!({"choices": [{"finish_reason": "length", "message": {"content": "find . -na"}}]});
+        let openai_done =
+            json!({"choices": [{"finish_reason": "stop", "message": {"content": "ls"}}]});
+        let anthropic_cut = json!({"stop_reason": "max_tokens", "content": [{"type": "text", "text": "find . -na"}]});
+        let anthropic_done =
+            json!({"stop_reason": "end_turn", "content": [{"type": "text", "text": "ls"}]});
+
+        // Act / Assert
+        assert!(openai_reply(&openai_cut).is_err());
+        assert_eq!(openai_reply(&openai_done).as_deref(), Ok("ls"));
+        assert!(anthropic_reply(&anthropic_cut).is_err());
+        assert_eq!(anthropic_reply(&anthropic_done).as_deref(), Ok("ls"));
+    }
+
+    #[test]
     fn api_bodies_carry_the_instructions_and_the_text() {
         // Act
-        let openai = openai_body("gpt-6-luna", "INSTR", "ls");
-        let anthropic = anthropic_body("claude-haiku-5-5", "INSTR", "ls");
+        let message = user_message("ls");
+        let openai = openai_body("gpt-6-luna", "INSTR", &message);
+        let anthropic = anthropic_body("claude-haiku-5-5", "INSTR", &message);
 
         // Assert
         assert_eq!(openai["messages"][0]["content"], "INSTR");

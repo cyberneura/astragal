@@ -194,12 +194,26 @@ const SECTIONS: Section[] = [
   },
   {
     title: "Ask AI",
-    note: "Cmd+I (Ctrl+Shift+I on Windows) asks Claude for a shell command and types it into the prompt for you to review. It never runs anything.",
+    note: "Cmd+I (Ctrl+Shift+I on Windows) asks the provider for a shell command and types it into the prompt for you to review. It never runs anything.",
     fields: [
-      { path: "ai.enabled", label: "Enable Ask AI", help: "Sends your request, the OS and shell names, and the selected text to Anthropic.", kind: "checkbox" },
-      { path: "ai.api_key", label: "Anthropic API key", help: "Empty uses the ANTHROPIC_API_KEY environment variable.", kind: "secret" },
-      { path: "ai.model", label: "Model", help: "Claude model ID.", kind: "text" },
-      { path: "ai.effort", label: "Effort", help: 'Sent as output_config.effort. Leave empty for models without effort (claude-haiku-4-5).', kind: "text" },
+      { path: "ai.enabled", label: "Enable Ask AI", help: "Sends your request, the OS and shell names, and the selected text to the provider.", kind: "checkbox" },
+      {
+        path: "ai.provider",
+        label: "Provider",
+        help: "The Claude Code / Codex CLIs use your subscription and run without tools, in a sandbox; fm runs on the Mac. openai uses the API key of Tab names and summaries when that uses openai, otherwise OPENAI_API_KEY.",
+        kind: "select",
+        options: [
+          ["anthropic", "Anthropic API"],
+          ["claude-code", "Claude Code CLI"],
+          ["codex", "Codex CLI"],
+          ["fm", "Apple Foundation Models (on-device)"],
+          ["openai", "OpenAI API"],
+        ],
+      },
+      { path: "ai.api_key", label: "Anthropic API key", help: "For the anthropic provider. Empty uses the ANTHROPIC_API_KEY environment variable.", kind: "secret" },
+      { path: "ai.model", label: "Model", help: "Empty uses the provider's default (anthropic: claude-opus-5).", kind: "text", placeholder: "Default" },
+      { path: "ai.effort", label: "Effort", help: 'anthropic only. Sent as output_config.effort. Leave empty for models without effort (claude-haiku-4-5).', kind: "text" },
+      { path: "ai.command", label: "CLI command", help: "Path or name of claude / codex / fm. Empty uses the usual name.", kind: "text", placeholder: "Default" },
     ],
   },
   {

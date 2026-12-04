@@ -117,16 +117,26 @@ pub(crate) const CONFIG_TEMPLATE: &str = r##"# Astragal config file
 
 # Ask AI (Cmd+I, Ctrl+Shift+I on Windows): describe what you want to do and get a
 # shell command typed into the prompt for you to review. It never runs anything by
-# itself. Off by default. What is sent to Anthropic: your request, the OS and shell
+# itself. Off by default. What is sent to the provider: your request, the OS and shell
 # names, and the terminal text you had selected when you opened the bar (if any).
 # ai:
 #   enabled: true
+#   # anthropic: the Anthropic API (needs api_key or ANTHROPIC_API_KEY)
+#   # claude-code / codex / fm / openai: as for tab_summary. The CLIs run without
+#   # tools, in an empty directory, with sandboxing required. openai uses
+#   # tab_summary.api_key when tab_summary uses openai; otherwise OPENAI_API_KEY.
+#   provider: anthropic
 #   # Defaults to the ANTHROPIC_API_KEY environment variable. Rather than writing the
 #   # key here, put it in the YAML that config_override_command prints.
 #   api_key: ""
-#   model: claude-opus-5
-#   # Sent as output_config.effort. Use "" for models without effort (claude-haiku-4-5).
+#   # Empty uses the provider's default (anthropic: claude-opus-5, the others as for
+#   # tab_summary).
+#   model: ""
+#   # Sent as output_config.effort (anthropic only). Use "" for models without effort
+#   # (claude-haiku-4-5).
 #   effort: low
+#   # Path or name of the CLI for claude-code / codex / fm. Empty uses claude / codex / fm.
+#   command: ""
 
 # Tab names and summaries: name each tab (up to 10 full-width / 20 half-width
 # characters, unique among the open tabs) and summarize what is going on in it, from
@@ -237,25 +247,9 @@ impl Default for CommandSuggestConfig {
 }
 
 impl CommandSuggestConfig {
-    /// provider を呼ぶための設定。
-    ///
-    /// API キーは **tab_summary と同じ provider の時だけ** tab_summary.api_key を使う。
-    /// 違う provider の時に渡すと、OpenAI のキーを Anthropic へ送る (またはその逆) ことになる。
-    /// その場合は空にして、`resolve_api_key` の代わり (ai.api_key / 環境変数) に任せる
+    /// provider を呼ぶための設定 (`TabSummaryConfig::for_provider`)。
     pub fn provider_config(&self, tab_summary: &TabSummaryConfig) -> TabSummaryConfig {
-        let api_key = if tab_summary.provider == self.provider {
-            tab_summary.api_key.clone()
-        } else {
-            String::new()
-        };
-        TabSummaryConfig {
-            enabled: true,
-            provider: self.provider,
-            model: self.model.clone(),
-            command: self.command.clone(),
-            api_key,
-            ..TabSummaryConfig::default()
-        }
+        tab_summary.for_provider(self.provider, &self.model, &self.command)
     }
 }
 
@@ -361,6 +355,32 @@ impl std::fmt::Debug for TabSummaryConfig {
 }
 
 impl TabSummaryConfig {
+    /// 他の機能 (Ask AI / command_suggest) が `tab_summary::ask` 系で provider を呼ぶための設定。
+    ///
+    /// API キーは **tab_summary と同じ provider の時だけ** tab_summary.api_key を使う。
+    /// 違う provider の時に渡すと、OpenAI のキーを Anthropic へ送る (またはその逆) ことになる。
+    /// その場合は空にして、`resolve_api_key` の代わり (ai.api_key / 環境変数) に任せる
+    pub fn for_provider(
+        &self,
+        provider: TabSummaryProvider,
+        model: &str,
+        command: &str,
+    ) -> TabSummaryConfig {
+        let api_key = if self.provider == provider {
+            self.api_key.clone()
+        } else {
+            String::new()
+        };
+        TabSummaryConfig {
+            enabled: true,
+            provider,
+            model: model.to_string(),
+            command: command.to_string(),
+            api_key,
+            ..TabSummaryConfig::default()
+        }
+    }
+
     /// openai / anthropic で使う API キー。設定 → (anthropic なら ai.api_key) → 環境変数の順。
     pub fn resolve_api_key(&self, ai: &AiConfig) -> Option<String> {
         let key = self.api_key.trim();
@@ -387,21 +407,31 @@ impl TabSummaryConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct AiConfig {
     pub enabled: bool,
+    /// anthropic は ai.rs が Messages API を直接呼ぶ。それ以外は `tab_summary::ask_with` に任せる
+    pub provider: TabSummaryProvider,
     /// Anthropic の API キー。空なら環境変数 `ANTHROPIC_API_KEY` を使う。
     /// 設定ファイルに直に書かず `config_override_command` で 1Password 等から引く想定。
     pub api_key: String,
+    /// 空なら provider ごとの既定 (anthropic は `DEFAULT_AI_MODEL`、他は tab_summary.rs の
+    /// `default_model`)。既定を固定のモデル名にすると、provider を変えた時に Codex 等へ
+    /// Claude のモデル名を渡してしまう
     pub model: String,
     /// `output_config.effort`。空文字なら送らない (effort を受け付けないモデル用)。
+    /// anthropic の時だけ使う
     pub effort: String,
+    /// CLI の provider で起動するコマンド。空なら claude / codex / fm
+    pub command: String,
 }
 
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            provider: TabSummaryProvider::Anthropic,
             api_key: String::new(),
-            model: DEFAULT_AI_MODEL.to_string(),
+            model: String::new(),
             effort: DEFAULT_AI_EFFORT.to_string(),
+            command: String::new(),
         }
     }
 }
@@ -411,9 +441,11 @@ impl std::fmt::Debug for AiConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AiConfig")
             .field("enabled", &self.enabled)
+            .field("provider", &self.provider)
             .field("api_key", &if self.api_key.is_empty() { "" } else { "***" })
             .field("model", &self.model)
             .field("effort", &self.effort)
+            .field("command", &self.command)
             .finish()
     }
 }
@@ -429,6 +461,20 @@ impl AiConfig {
             .ok()
             .map(|key| key.trim().to_string())
             .filter(|key| !key.is_empty())
+    }
+
+    /// anthropic の時に送るモデル。
+    pub fn anthropic_model(&self) -> &str {
+        match self.model.trim() {
+            "" => DEFAULT_AI_MODEL,
+            model => model,
+        }
+    }
+
+    /// anthropic 以外の provider を `tab_summary::ask_with` で呼ぶための設定。
+    /// ai.api_key は Anthropic のキーなので渡さない (`TabSummaryConfig::for_provider`)
+    pub fn provider_config(&self, tab_summary: &TabSummaryConfig) -> TabSummaryConfig {
+        tab_summary.for_provider(self.provider, &self.model, &self.command)
     }
 }
 
@@ -602,10 +648,6 @@ impl Config {
                 self.font.size
             ));
             self.font.size = FontConfig::default().size;
-        }
-        if self.ai.model.trim().is_empty() {
-            warnings.push("ai.model is empty; using the default".to_string());
-            self.ai.model = DEFAULT_AI_MODEL.to_string();
         }
         if self.tab_summary.interval_seconds < MIN_TAB_SUMMARY_INTERVAL_SECS {
             warnings.push(format!(
@@ -1195,7 +1237,8 @@ mod tests {
         // Assert
         assert!(!default_config.ai.enabled);
         assert!(config.ai.enabled);
-        assert_eq!(config.ai.model, DEFAULT_AI_MODEL);
+        assert_eq!(config.ai.provider, TabSummaryProvider::Anthropic);
+        assert_eq!(config.ai.anthropic_model(), DEFAULT_AI_MODEL);
         assert_eq!(config.ai.effort, DEFAULT_AI_EFFORT);
         assert_eq!(config.ai.resolve_api_key().as_deref(), Some("sk-test"));
     }
@@ -1217,7 +1260,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_ai_model_falls_back_to_the_default() {
+    fn empty_ai_model_uses_the_anthropic_default_without_a_warning() {
         // Arrange
         let mut config: Config =
             serde_yaml::from_value(Value::Mapping(mapping("ai:\n  model: \"\"\n")))
@@ -1227,8 +1270,43 @@ mod tests {
         let warnings = config.sanitize();
 
         // Assert
-        assert_eq!(config.ai.model, DEFAULT_AI_MODEL);
-        assert_eq!(warnings.len(), 1);
+        assert_eq!(config.ai.anthropic_model(), DEFAULT_AI_MODEL);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn ai_provider_config_does_not_pass_the_anthropic_key_to_other_providers() {
+        // Arrange
+        let doc = mapping(
+            "ai:\n  provider: openai\n  api_key: sk-anthropic\n  model: gpt-x\n  command: ~/bin/x\n\
+             tab_summary:\n  provider: claude-code\n  api_key: sk-summary\n",
+        );
+        let config: Config = serde_yaml::from_value(Value::Mapping(doc)).expect("should parse");
+
+        // Act
+        let provider = config.ai.provider_config(&config.tab_summary);
+
+        // Assert
+        assert_eq!(provider.provider, TabSummaryProvider::OpenAi);
+        assert_eq!(provider.model, "gpt-x");
+        assert_eq!(provider.command, "~/bin/x");
+        assert_eq!(provider.api_key, "");
+    }
+
+    #[test]
+    fn ai_provider_config_uses_the_tab_summary_key_for_the_same_provider() {
+        // Arrange
+        let doc = mapping(
+            "ai:\n  provider: openai\n  api_key: sk-anthropic\n\
+             tab_summary:\n  provider: openai\n  api_key: sk-openai\n",
+        );
+        let config: Config = serde_yaml::from_value(Value::Mapping(doc)).expect("should parse");
+
+        // Act
+        let provider = config.ai.provider_config(&config.tab_summary);
+
+        // Assert
+        assert_eq!(provider.api_key, "sk-openai");
     }
 
     #[test]

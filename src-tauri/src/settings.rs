@@ -256,9 +256,6 @@ pub fn validate(config: &Config, override_command: &str) -> Vec<FieldError> {
             break;
         }
     }
-    if config.ai.model.trim().is_empty() {
-        push("ai.model", "Enter a model name.".into());
-    }
     if config.tab_summary.interval_seconds < config::MIN_TAB_SUMMARY_INTERVAL_SECS {
         push(
             "tab_summary.interval_seconds",
@@ -937,6 +934,29 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("size: 0"), "{text}");
         assert!(reload(&path).ai.enabled);
+    }
+
+    #[test]
+    fn ask_ai_provider_and_command_are_saved_and_reloaded() {
+        // Arrange
+        let path = temp_dir("ask-ai-provider").join("config.yaml");
+        std::fs::write(&path, "ai:\n  enabled: true\n").unwrap();
+        let mut config = read_local(&path).unwrap().2;
+        config.ai.provider = config::TabSummaryProvider::Codex;
+        config.ai.command = "/opt/codex/bin/codex".to_string();
+
+        // Act
+        let result = save(&path, &request(config), &[]);
+
+        // Assert
+        assert!(result.is_ok(), "{result:?}");
+        let loaded = reload(&path);
+        assert_eq!(loaded.ai.provider, config::TabSummaryProvider::Codex);
+        assert_eq!(loaded.ai.command, "/opt/codex/bin/codex");
+        assert_eq!(loaded.ai.model, "");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("provider: codex"), "{text}");
+        assert!(!text.contains("model:"), "{text}");
     }
 
     #[cfg(unix)]

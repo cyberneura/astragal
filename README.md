@@ -305,9 +305,11 @@ theme: # xterm theme; only the keys you write are overridden
 
 ai: # Ask AI (Cmd+I). Off by default
   enabled: false
-  api_key: "" # defaults to the ANTHROPIC_API_KEY environment variable
-  model: claude-opus-5
-  effort: low # sent as output_config.effort; "" to leave it out
+  provider: anthropic # anthropic / claude-code / codex / fm / openai
+  api_key: "" # for anthropic; defaults to the ANTHROPIC_API_KEY environment variable
+  model: "" # empty uses the provider's default (anthropic: claude-opus-5)
+  effort: low # anthropic only; sent as output_config.effort; "" to leave it out
+  command: "" # CLI to run for claude-code / codex / fm; empty uses claude / codex / fm
 
 tab_summary: # Tab names and summaries. Off by default
   enabled: false
@@ -365,7 +367,7 @@ is invalid). Hotkeys are recorded by clicking the field and pressing the keys.
 
 Press Cmd+I (Ctrl+Shift+I on Windows), write what you want to do in plain words
 ("find files over 100 MB under here", "undo the last git commit but keep the changes"),
-and press Enter. Astragal asks Claude for a single shell command and shows it in the bar.
+and press Enter. Astragal asks the provider for a single shell command and shows it in the bar.
 Press Enter again to type it into the prompt of the tab you opened the bar in. **It never
 presses Enter in the terminal for you** — read the command, edit it if needed, and run it
 yourself. Esc closes the bar, and so does switching tabs.
@@ -380,16 +382,24 @@ ai:
   enabled: true
 ```
 
-- **What is sent** to the Anthropic API: what you typed in the bar, the OS and shell
+- **What is sent** to the provider: what you typed in the bar, the OS and shell
   names, and the terminal text you had selected when you opened the bar (if any). Nothing
   else from the terminal is sent.
-- **API key**: `ai.api_key`, or the `ANTHROPIC_API_KEY` environment variable when that is
+- **Provider**: `anthropic` (the default) calls the Anthropic API. `claude-code`, `codex`,
+  `fm` and `openai` work as for [tab names and summaries](#tab-names-and-summaries): the
+  CLIs run without tools, in an empty directory, with sandboxing required for Claude Code
+  and Codex, so they cannot read your files or use your skills. With `fm`, the request and
+  selection together are limited to 2,000 characters. `openai` uses `tab_summary.api_key` only when
+  `tab_summary` uses `openai`; otherwise `OPENAI_API_KEY`. Starting a CLI takes a few
+  seconds, so the API is quicker.
+- **API key** (`anthropic`): `ai.api_key`, or the `ANTHROPIC_API_KEY` environment variable when that is
   empty. Apps started from Finder or the Dock do not see variables set in your shell
   profile, so prefer putting the key in the YAML printed by
   [config_override_command](#config_override_command), e.g. a 1Password item holding
   `ai: {api_key: sk-ant-...}`.
-- **Model**: `claude-opus-5` with `effort: low` by default. For quicker answers set
+- **Model**: for `anthropic`, `claude-opus-5` with `effort: low` by default. For quicker answers set
   `model: claude-haiku-4-5` and `effort: ""` (Haiku does not accept the effort setting).
+  The other providers use the same defaults as tab names and summaries; `effort` is not used.
 - An answer that spans several lines or contains control characters is shown as an error
   instead of being typed in, so nothing can run before you see it. Nothing is typed in
   while a full-screen program such as vim is showing either.

@@ -25,7 +25,7 @@ Code comments are still in Japanese at the moment. cyberneura's other public rep
 | `src/links.ts` | Detecting URLs and opening them with Cmd+click |
 | `src-tauri/src/cli.rs` | Command-line arguments (`-e` / `--working-directory`), relaunching when started from a terminal, installing into `/usr/local/bin` |
 | `src/tabs.ts` | Tab management, Cmd key bindings, Ctrl+Tab tab cycling, Cmd+Shift+[ / ] tab moves, Cmd+K clear |
-| `src/ai.ts` / `src-tauri/src/ai.rs` | Cmd+I Ask AI (turns a request into a one-line shell command and pastes it at the prompt. Disabled by default) |
+| `src/ai.ts` / `src-tauri/src/ai.rs` | Cmd+I Ask AI (turns a request into a one-line shell command and pastes it at the prompt with the Anthropic API or the tab-summary providers. Disabled by default) |
 | `src/tab-summary.ts` / `src-tauri/src/tab_summary.rs` | Automatic generation of tab names and summaries (when to send and display / launching the provider and shaping the reply. Disabled by default) |
 | `src/command-suggest.ts` / `src/command-suggest-state.ts` / `src-tauri/src/command_suggest.rs` | Down at an empty prompt suggests the next command (key handling and pasting / the pure checks / the prompt and reply parsing. Disabled by default) |
 | `src/remote-drop.ts` / `src-tauri/src/remote_drop.rs` | Dropping files onto a tab running ssh to send them with scp (drop zone and confirmation dialog / interpreting the ssh argv and building scp arguments) |
@@ -319,6 +319,22 @@ The equivalent of Warp's natural-language command input. Design invariants:
   pulls in aws-lc-rs, which needs cmake / nasm for the Windows build, so it was avoided
 - The default model is `claude-opus-5` + `effort: low`. When changing models, models that do not accept effort, such as
   Haiku 4.5, need `effort: ""` (sending it returns 400)
+- **Providers other than `anthropic`** (`ai.provider`: claude-code / codex / fm / openai) go through
+  `tab_summary::ask_with`, so the CLIs keep the tab-summary invariants: all tools off, sandbox required, an empty
+  temporary directory, user settings not read. The user's skills are therefore not loaded: skills need
+  tools (Claude's Skill / Read, Codex's shell), and with tools the model could run commands itself, which breaks
+  "it does not execute". `AiConfig::provider_config` passes `tab_summary.api_key` only when `tab_summary` uses the
+  same provider (`ai.api_key` is an Anthropic key and is never sent elsewhere)
+- `ai.model` is empty by default and resolved per provider (`anthropic_model` for the API path, `default_model` in
+  `tab_summary.rs` for the rest). A fixed default would hand a Claude model name to Codex after switching providers
+- Ask AI's CLI launches are not serialized (`ask_with(…, None)`). The shared `CLI_LOCK` would make the bar wait for a
+  background tab summary, and any lock would make a resend after Esc wait for the cancelled request (each up to 120 seconds;
+  the front end only stops showing a cancelled reply, the Rust side keeps running)
+- With `fm`, request + selection over 2,000 characters is refused before sending (`fits_provider`). An OpenAI key error
+  is rewritten in `ai.rs`, since the shared message points at `tab_summary.api_key`, which is used only when
+  `tab_summary` is also on openai
+- OpenCode is not a provider. `opencode run` has no OS sandbox, and the ACP support in `beckwell-ai-chat` is a chat
+  engine whose tools are approved in the UI, which does not fit a one-shot call with every tool off
 
 ## Agent chat (main's right pane)
 

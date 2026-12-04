@@ -247,14 +247,16 @@ async fn ai_suggest_command(
     selection: Option<String>,
 ) -> Result<ai::Suggestion, String> {
     // State は await を跨いで持てないので、使う値を先に取り出す
-    let (ai_config, shell) = {
+    let (ai_config, tab_summary_config, shell_path) = {
         let state = app.state::<AppState>();
         let config = &state.config.config;
         (
             config.ai.clone(),
-            shell_label(&config.shell.resolve_command()),
+            config.tab_summary.clone(),
+            config.shell.resolve_command(),
         )
     };
+    let shell = shell_label(&shell_path);
     let host_os = if cfg!(target_os = "windows") {
         "Windows"
     } else if cfg!(target_os = "macos") {
@@ -263,7 +265,16 @@ async fn ai_suggest_command(
         std::env::consts::OS
     };
     let (os, shell) = ai_environment(host_os, &shell);
-    ai::suggest_command(&ai_config, &os, &shell, &request, selection.as_deref()).await
+    ai::suggest_command(
+        &ai_config,
+        &tab_summary_config,
+        &shell_path,
+        &os,
+        &shell,
+        &request,
+        selection.as_deref(),
+    )
+    .await
 }
 
 /// Ask AI に伝える OS とシェル。Windows で `shell.command: wsl.exe` (README に載せている
