@@ -6,6 +6,7 @@ import {
   getPath,
   isOverridden,
   keyName,
+  parseBreakpoints,
   parseLines,
   parseMap,
   recordShortcut,
@@ -114,4 +115,31 @@ test("paths read and write nested objects", () => {
   assert.equal(getPath(root, "font.size"), 15);
   assert.equal(getPath(root, "window.main.width"), 800);
   assert.equal(getPath(root, "missing.key"), undefined);
+});
+
+test("parseBreakpoints reads comma or space separated pane breakpoints", () => {
+  // Act
+  const parsed = parseBreakpoints(" 1500, 2500 3500 ", 3);
+  const empty = parseBreakpoints("  ", 3);
+
+  // Assert
+  assert.deepEqual(parsed, { ok: true, value: [1500, 2500, 3500] });
+  assert.deepEqual(empty, { ok: true, value: [] });
+});
+
+test("parseBreakpoints rejects what the config would refuse", () => {
+  // Act
+  const notNumber = parseBreakpoints("1500, wide", 3);
+  const fraction = parseBreakpoints("1500.5", 3);
+  const zero = parseBreakpoints("0", 3);
+  const tooMany = parseBreakpoints("1, 2, 3, 4", 3);
+  const descending = parseBreakpoints("2000, 1000", 3);
+  const duplicate = parseBreakpoints("1000, 1000", 3);
+
+  // Assert
+  for (const result of [notNumber, fraction, zero, tooMany, descending, duplicate]) {
+    assert.equal(result.ok, false);
+  }
+  assert.match(tooMany.ok ? "" : tooMany.message, /Up to 3/);
+  assert.match(descending.ok ? "" : descending.message, /ascending/);
 });

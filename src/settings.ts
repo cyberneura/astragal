@@ -8,7 +8,8 @@
 //   and send "keep" / "set" / "clear" back.
 // - Saving rewrites the whole file from the form (comments are lost; the first save keeps
 //   <name>.bak). Open Config File and Edit as Text stay available as escape hatches.
-// - Astragal reads its config once at startup, so saved settings apply after a restart.
+// - Font, theme and panes apply as soon as they are saved. Astragal reads everything else once
+//   at startup, so the save says when a restart is still needed (restart_needed).
 import { invoke } from "@tauri-apps/api/core";
 import {
   formatMap,
@@ -16,11 +17,13 @@ import {
   isOverridden,
   OP_READ_EXAMPLE,
   overrideYamlSnippet,
+  parseBreakpoints,
   parseLines,
   parseMap,
   recordShortcut,
   setPath,
 } from "./settings-fields.ts";
+import { MAX_SPLITS } from "./pane-layout.ts";
 
 type Config = Record<string, unknown>;
 
@@ -61,6 +64,8 @@ type SaveError = { kind: "invalid"; errors: FieldError[] } | { kind: "failed"; m
 
 interface SaveOutcome {
   backup: string | null;
+  /** Whether the file still has changes that only a restart applies (font, theme and panes already did). */
+  restart_needed: boolean;
 }
 
 type FieldKind =
@@ -73,6 +78,7 @@ type FieldKind =
   | "window-bool"
   | "select"
   | "lines"
+  | "breakpoints"
   | "env"
   | "theme"
   | "hotkey"
@@ -173,6 +179,24 @@ const SECTIONS: Section[] = [
     ],
   },
   {
+    title: "Panes",
+    note: "Splits the terminal area of a window into panes when it is larger than these sizes (in points, the agent chat pane not counted). A new pane shows a background tab, or stays empty until you click it to start a shell. Panes that no longer fit become background tabs.",
+    fields: [
+      {
+        path: "panes.column_breakpoints",
+        label: "Add a column past these widths",
+        help: "Up to 3 ascending numbers, separated by commas. Empty never splits side by side.",
+        kind: "breakpoints",
+      },
+      {
+        path: "panes.row_breakpoints",
+        label: "Add a row past these heights",
+        help: "Up to 3 ascending numbers, separated by commas. Empty never splits top and bottom.",
+        kind: "breakpoints",
+      },
+    ],
+  },
+  {
     title: "Global hotkeys",
     note: "Click a field and press the keys. Backspace disables the hotkey, Escape cancels.",
     fields: [
@@ -223,7 +247,7 @@ const SECTIONS: Section[] = [
       {
         path: "tab_summary.display",
         label: "Show the summary as",
-        help: "A tooltip on the tab, or two lines under the tab bar.",
+        help: "The summary always shows when you hover a tab. Bar also shows it in two lines under the tab bar.",
         kind: "select",
         options: [
           ["tooltip", "Tooltip"],
@@ -520,6 +544,21 @@ function buildControl(spec: FieldSpec, isLocked: boolean, refreshError: () => vo
       });
       area.addEventListener("input", () => update(parseLines(area.value)));
       return area;
+    }
+    case "breakpoints": {
+      const input = el("input", {
+        type: "text",
+        value: ((value as number[] | undefined) ?? []).join(", "),
+        placeholder: "Never split",
+        disabled: isLocked,
+        spellcheck: false,
+      });
+      input.addEventListener("input", () => {
+        const parsed = parseBreakpoints(input.value, MAX_SPLITS - 1);
+        if (parsed.ok) update(parsed.value);
+        else update(null, parsed.message);
+      });
+      return input;
     }
     case "env":
     case "theme": {
@@ -871,8 +910,12 @@ function describeSaveError(e: unknown): string {
 
 function announceSaved(outcome: SaveOutcome): void {
   const backup = outcome.backup ? ` The previous file was kept as ${outcome.backup}.` : "";
-  setStatus(`Saved.${backup} Restart Astragal to apply.`, "ok");
-  document.getElementById("settings-restart")!.hidden = false;
+  if (outcome.restart_needed) {
+    setStatus(`Saved.${backup} Font, theme and panes are applied; restart Astragal to apply the rest.`, "ok");
+  } else {
+    setStatus(`Saved and applied.${backup}`, "ok");
+  }
+  document.getElementById("settings-restart")!.hidden = !outcome.restart_needed;
 }
 
 async function save(): Promise<void> {

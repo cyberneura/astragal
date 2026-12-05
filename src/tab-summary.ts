@@ -67,10 +67,6 @@ export function isTabSummaryEnabled(): boolean {
   return config !== undefined;
 }
 
-export function displaysInTooltip(): boolean {
-  return config?.display === "tooltip";
-}
-
 /**
  * @param barAfter display が bar の時、要約の行をこの要素 (タブバー) の直後に置く
  */

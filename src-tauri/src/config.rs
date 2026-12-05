@@ -109,6 +109,17 @@ pub(crate) const CONFIG_TEMPLATE: &str = r##"# Astragal config file
 #     height: 600
 #     hide_on_blur: true
 
+# Split the terminal area into panes when it gets large. Measured in points on
+# the terminal area only (the agent chat pane is not counted). Each list holds
+# up to 3 ascending values, so the grid goes up to 4 x 4. Going past a value
+# adds a column (or a row). A new pane shows a background tab, or stays empty
+# until you click it to start a shell.
+# Panes that no longer fit become background tabs. Use [] to never split in
+# that direction.
+# panes:
+#   column_breakpoints: [1100]
+#   row_breakpoints: [800]
+
 # xterm theme. Only the keys you write here override the default theme.
 # theme:
 #   background: "#111111"
@@ -141,7 +152,7 @@ pub(crate) const CONFIG_TEMPLATE: &str = r##"# Astragal config file
 #   # openai: the OpenAI API (needs api_key or OPENAI_API_KEY)
 #   # anthropic: the Anthropic API (needs api_key, ai.api_key or ANTHROPIC_API_KEY)
 #   provider: claude-code
-#   # Where to show the summary: tooltip (hover a tab) or bar (two lines under the tab bar)
+#   # Where to show the summary: tooltip (hover a tab) or bar (also two lines under the tab bar)
 #   display: tooltip
 #   # Empty uses the provider's default (claude-code: haiku, openai: gpt-6-luna,
 #   # anthropic: claude-haiku-5-5, codex: the CLI's own default). Not used by fm.
@@ -199,6 +210,7 @@ pub struct Config {
     pub terminal: TerminalConfig,
     pub window: WindowsConfig,
     pub hotkeys: HotkeyConfig,
+    pub panes: PanesConfig,
     /// xterm の theme にそのまま渡す。既定テーマの上にキー単位で被せる。
     pub theme: BTreeMap<String, String>,
     pub ai: AiConfig,
@@ -448,6 +460,60 @@ impl Default for TerminalConfig {
     }
 }
 
+/// ターミナル領域が大きい時にペインへ分割する境目 (論理ポイント)。
+/// 値を超えるごとに列 (行) が 1 つ増える。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PanesConfig {
+    pub column_breakpoints: Vec<u32>,
+    pub row_breakpoints: Vec<u32>,
+}
+
+/// 縦横それぞれのブレークポイントの上限。4 x 4 を超えるとペインが狭すぎて使い物にならない。
+pub(crate) const MAX_PANE_BREAKPOINTS: usize = 3;
+
+impl Default for PanesConfig {
+    fn default() -> Self {
+        Self {
+            column_breakpoints: vec![1100],
+            row_breakpoints: vec![800],
+        }
+    }
+}
+
+/// 再起動せずに反映する設定 (フォント・テーマ・ペインの分割)。webview にそのまま渡す
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DisplayConfig {
+    pub font: FontConfig,
+    pub theme: BTreeMap<String, String>,
+    pub panes: PanesConfig,
+}
+
+impl DisplayConfig {
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            font: config.font.clone(),
+            theme: config.theme.clone(),
+            panes: config.panes.clone(),
+        }
+    }
+}
+
+/// 0 を捨てて昇順・重複なし・上限個数に揃える。直したら理由を返す。
+fn sanitize_breakpoints(name: &str, values: &mut Vec<u32>, warnings: &mut Vec<String>) {
+    let mut fixed: Vec<u32> = values.iter().copied().filter(|&v| v > 0).collect();
+    fixed.sort_unstable();
+    fixed.dedup();
+    fixed.truncate(MAX_PANE_BREAKPOINTS);
+    if fixed != *values {
+        warnings.push(format!(
+            "panes.{name} must be up to {MAX_PANE_BREAKPOINTS} ascending numbers greater \
+             than 0 (got {values:?}); using {fixed:?}"
+        ));
+        *values = fixed;
+    }
+}
+
 /// グローバルホットキー。空文字・null にすると登録しない。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -479,7 +545,7 @@ fn shortcut(value: &Option<String>) -> Option<&str> {
     value.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FontConfig {
     pub family: String,
@@ -592,10 +658,12 @@ impl Config {
     /// 0 や負値・NaN のサイズをそのまま渡すと、ウインドウが作れずに setup ごと
     /// 失敗する (= 設定ミスでアプリが起動しなくなる)。フォントサイズも同様で、
     /// 0 だと fit の計算が NaN になって描画が壊れる。
-    fn sanitize(&mut self) -> Vec<String> {
+    pub(crate) fn sanitize(&mut self) -> Vec<String> {
         let mut warnings = Vec::new();
         self.window.main.sanitize("main", &mut warnings);
         self.window.small.sanitize("small", &mut warnings);
+        sanitize_breakpoints("column_breakpoints", &mut self.panes.column_breakpoints, &mut warnings);
+        sanitize_breakpoints("row_breakpoints", &mut self.panes.row_breakpoints, &mut warnings);
         if !(self.font.size.is_finite() && self.font.size > 0.0) {
             warnings.push(format!(
                 "font.size must be a positive number (got {}); using the default",
@@ -638,6 +706,9 @@ pub struct LoadedConfig {
     /// config_override_command が上書きしたキー (`font.size` のようなドット区切りの葉)。
     /// Settings ウインドウで読み取り専用にし、保存時にローカルへ書き戻さないために使う
     pub override_keys: Vec<String>,
+    /// override_keys と同じキーを、区切らずに階層ごとの名前で持つ。環境変数名やテーマの色名には
+    /// ドットを含められるので、ドット区切りの文字列では階層を区別できない場面に使う
+    pub override_segments: Vec<Vec<String>>,
 }
 
 /// 設定を読み込む。失敗しても既定値で起動を続け、理由を warning に載せる
@@ -645,17 +716,19 @@ pub struct LoadedConfig {
 pub fn load() -> LoadedConfig {
     let path = config_path();
     match load_with_overrides(&path) {
-        Ok((config, warning, override_keys)) => LoadedConfig {
+        Ok((config, warning, override_segments)) => LoadedConfig {
             config,
             path,
             warning,
-            override_keys,
+            override_keys: override_segments.iter().map(|segments| segments.join(".")).collect(),
+            override_segments,
         },
         Err(warning) => LoadedConfig {
             config: Config::default(),
             path,
             warning: Some(warning),
             override_keys: Vec::new(),
+            override_segments: Vec::new(),
         },
     }
 }
@@ -665,8 +738,11 @@ fn load_from(path: &Path) -> Result<(Config, Option<String>), String> {
     load_with_overrides(path).map(|(config, warning, _)| (config, warning))
 }
 
+/// 階層ごとの名前で表したキーの一覧 (`["shell", "env", "APP.MODE"]` のように)
+type KeySegments = Vec<Vec<String>>;
+
 /// 設定を読み込み、警告と config_override_command が上書きしたキーも返す。
-fn load_with_overrides(path: &Path) -> Result<(Config, Option<String>, Vec<String>), String> {
+fn load_with_overrides(path: &Path) -> Result<(Config, Option<String>, KeySegments), String> {
     let mut warnings: Vec<String> = ensure_config_file(path).err().into_iter().collect();
 
     let text = std::fs::read_to_string(path)
@@ -682,7 +758,7 @@ fn load_with_overrides(path: &Path) -> Result<(Config, Option<String>, Vec<Strin
                 let mut doc = local.clone();
                 merge_mapping(&mut doc, &overrides);
                 merged = Some(doc);
-                override_keys = leaf_paths(&overrides);
+                override_keys = leaf_segments(&overrides);
             }
             // 取得できなくてもローカルの設定で起動する。黙って落とすと
             // 「上書きが効いていない」ことに気付けないので warning に残す。
@@ -717,7 +793,15 @@ fn load_with_overrides(path: &Path) -> Result<(Config, Option<String>, Vec<Strin
 /// mapping の葉 (mapping 以外の値) のキーをドット区切りで並べる。
 /// `config_override_command` は設定ではないので数えない。空の mapping は何も上書きしないので数えない。
 pub(crate) fn leaf_paths(doc: &Mapping) -> Vec<String> {
-    fn walk(map: &Mapping, prefix: &str, out: &mut Vec<String>) {
+    leaf_segments(doc)
+        .iter()
+        .map(|segments| segments.join("."))
+        .collect()
+}
+
+/// leaf_paths と同じ葉を、階層ごとの名前の列で返す
+pub(crate) fn leaf_segments(doc: &Mapping) -> Vec<Vec<String>> {
+    fn walk(map: &Mapping, prefix: &[String], out: &mut Vec<Vec<String>>) {
         for (key, value) in map {
             let Some(key) = key_text(key) else {
                 continue;
@@ -725,11 +809,8 @@ pub(crate) fn leaf_paths(doc: &Mapping) -> Vec<String> {
             if prefix.is_empty() && key == CONFIG_OVERRIDE_COMMAND_KEY {
                 continue;
             }
-            let path = if prefix.is_empty() {
-                key
-            } else {
-                format!("{prefix}.{key}")
-            };
+            let mut path = prefix.to_vec();
+            path.push(key);
             match value {
                 Value::Mapping(child) => walk(child, &path, out),
                 _ => out.push(path),
@@ -737,7 +818,7 @@ pub(crate) fn leaf_paths(doc: &Mapping) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    walk(doc, "", &mut out);
+    walk(doc, &[], &mut out);
     out
 }
 
@@ -1150,6 +1231,52 @@ mod tests {
     }
 
     #[test]
+    fn default_pane_breakpoints_split_once_each_way() {
+        // Arrange
+        let doc = mapping("font:\n  size: 18\n");
+
+        // Act
+        let mut config: Config = serde_yaml::from_value(Value::Mapping(doc)).expect("should parse");
+        let warnings = config.sanitize();
+
+        // Assert
+        assert_eq!(config.panes.column_breakpoints, vec![1100]);
+        assert_eq!(config.panes.row_breakpoints, vec![800]);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn valid_pane_breakpoints_are_kept_as_written() {
+        // Arrange
+        let doc = mapping("panes:\n  column_breakpoints: [1200, 2400, 3600]\n  row_breakpoints: []\n");
+        let mut config: Config = serde_yaml::from_value(Value::Mapping(doc)).expect("should parse");
+
+        // Act
+        let warnings = config.sanitize();
+
+        // Assert
+        assert_eq!(config.panes.column_breakpoints, vec![1200, 2400, 3600]);
+        assert!(config.panes.row_breakpoints.is_empty());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn unusable_pane_breakpoints_are_fixed_with_a_warning() {
+        // Arrange
+        let doc = mapping("panes:\n  column_breakpoints: [3000, 0, 1000, 1000, 2000, 4000]\n");
+        let mut config: Config = serde_yaml::from_value(Value::Mapping(doc)).expect("should parse");
+
+        // Act
+        let warnings = config.sanitize();
+
+        // Assert
+        assert_eq!(config.panes.column_breakpoints, vec![1000, 2000, 3000]);
+        assert_eq!(config.panes.row_breakpoints, vec![800]);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("panes.column_breakpoints"));
+    }
+
+    #[test]
     fn too_short_tab_summary_interval_is_raised() {
         // Arrange
         let doc = mapping("tab_summary:\n  interval_seconds: 1\n");
@@ -1450,7 +1577,10 @@ mod tests {
         assert!(warning.is_none(), "unexpected warning: {warning:?}");
         assert_eq!(
             keys,
-            vec!["ai.api_key".to_string(), "font.size".to_string()]
+            vec![
+                vec!["ai".to_string(), "api_key".to_string()],
+                vec!["font".to_string(), "size".to_string()]
+            ]
         );
     }
 

@@ -6,6 +6,9 @@ Website: https://www.cyberneura.com/app/astragal
 
 - A main window with tabs. Hiding a window with no tabs left and showing it again
   opens a fresh tab, in both the main window and the popover
+- Split panes that follow the window size. When the terminal area gets wider than
+  1100 points it splits into two side by side, and taller than 800 points into two
+  stacked (see [Split panes](#split-panes))
 - A small popover terminal that drops down from the menu bar (tray) icon
   (left click the icon to open it, right click for the menu, which also has an About
   entry with the version and links)
@@ -60,10 +63,12 @@ Website: https://www.cyberneura.com/app/astragal
 ## Agent chat
 
 Click **Chat** in the main window to open an agent pane on the right. The window
-widens to 150% where screen space permits, with terminal and chat widths in a 2:1
-ratio. The chat uses the full window height; the tab bar and terminal summary stay
-in the left pane. Closing the pane restores the width; maximized and fullscreen
-windows keep their size. The menu-bar popover does not include chat.
+widens by the chat's width where screen space permits, so the terminal keeps its width
+(the first time, the chat is half as wide as the terminal). Drag the border between the
+terminal and the chat to resize them; the chat's width is remembered for the next time.
+The chat uses the full window height; the tab bar and terminal summary stay in the left
+pane. Closing the pane narrows the window by what opening added (dragging the border only
+moves it inside the window); maximized and fullscreen windows keep their size. The menu-bar popover does not include chat.
 
 Choose **Claude Code** or **Codex**. Install the CLI and sign in with its normal
 subscription login first. Astragal uses Beckwell's stream-json / app-server chat
@@ -246,6 +251,7 @@ too, with these differences:
   | Cmd+C / Cmd+V | Ctrl+Shift+C / Ctrl+Shift+V. Ctrl+C copies when text is selected (otherwise it interrupts), Ctrl+V pastes |
   | Cmd+click a URL | Ctrl+click a URL |
   | Cmd+Shift+[ / ] (previous / next tab) | Not available; use Ctrl+Tab / Ctrl+Shift+Tab |
+  | Cmd+Option+arrow keys (move between panes) | Alt+arrow keys, only while the window is split |
 
 - Dropping files to copy them over ssh is not available.
 - The popover opens from the notification area icon. With the taskbar at the bottom of
@@ -299,6 +305,10 @@ window:
     height: 600
     hide_on_blur: true
 
+panes: # Split panes; up to 3 ascending values each, [] never splits that way
+  column_breakpoints: [1100] # add a column past each width (points)
+  row_breakpoints: [800] # add a row past each height (points)
+
 theme: # xterm theme; only the keys you write are overridden
   background: "#111111"
   foreground: "#e6e6e6"
@@ -312,7 +322,7 @@ ai: # Ask AI (Cmd+I). Off by default
 tab_summary: # Tab names and summaries. Off by default
   enabled: false
   provider: claude-code # claude-code / codex / fm / openai / anthropic
-  display: tooltip # tooltip (hover a tab) or bar (two lines under the tab bar)
+  display: tooltip # tooltip (hover a tab) or bar (also two lines under the tab bar)
   model: "" # empty uses the provider's default
   command: "" # CLI to run for claude-code / codex / fm; empty uses claude / codex / fm
   api_key: "" # for openai / anthropic
@@ -336,6 +346,29 @@ combination.
 Set the `ASTRAGAL_CONFIG` environment variable to a config file path to start using that
 file instead.
 
+### Split panes
+
+The terminal area of a window (the agent chat pane is not counted) is split into a grid
+when it is larger than the breakpoints in `panes`. Each value a width goes past adds a
+column, and each value a height goes past adds a row, so three values each give up to
+4 x 4 panes.
+
+- The tab bar still lists every terminal. A tab shown in another pane is underlined;
+  the focused pane's tab is highlighted, and the focused pane has a blue frame
+- When the window grows, new panes take the background tabs (a tab goes back to the
+  pane it was pushed out of, the rest most recently used first). A pane with nothing to
+  show stays empty: click it, or move to it and press Enter, to start a shell there
+- When the window shrinks, terminals in panes that no longer fit become background
+  tabs; nothing is closed. The terminal you are typing in stays on screen
+- Clicking a tab that is shown in a pane moves to that pane. Clicking a background tab
+  (or Cmd+1 … 9, Ctrl+Tab) shows it in the focused pane, and the terminal that was
+  there becomes a background tab
+- Cmd+T opens the new tab in an empty pane if there is one, otherwise in the focused pane
+- Closing a terminal fills its pane with the next background tab in tab bar order
+- Cmd+Option+arrow keys (Alt+arrow keys on Windows) move between panes
+- The search bar, Ask AI and dropped files work on the focused pane. While dragging
+  files, the pane under the pointer becomes the focused one
+
 ### Settings window
 
 Settings… in the menu bar icon's right-click menu (Astragal > Settings…, Cmd+, on macOS)
@@ -343,8 +376,10 @@ edits the same file with a form: one line of help per option, a Default button t
 to the default value, and errors shown next to the field (nothing is saved while a field
 is invalid). Hotkeys are recorded by clicking the field and pressing the keys.
 
-- **Settings apply the next time Astragal starts.** After saving, Restart Now restarts it
-  (open tabs and their shells are closed).
+- **Font, theme and panes apply as soon as you save**, to the open terminals in both
+  windows. Everything else applies the next time Astragal starts: when a save includes
+  such a change, Settings says so and Restart Now restarts it (open tabs and their shells
+  are closed). Keys set by `config_override_command` keep their running values.
 - Saving rewrites the file from the form, so **comments in it are removed**, and only the
   values that differ from the defaults are written. Before the first save, a copy of the
   file is kept next to it as `config.yaml.bak` (or `config.yml.bak`), and if the file has
@@ -400,9 +435,8 @@ Astragal can name each tab after what you are doing in it ("API server", "cargo 
 and write a one- or two-sentence summary of its latest state. A name is at most 10
 full-width or 20 half-width characters and differs from the names of the other open tabs
 (a number is added when two would clash). The summary shows in a speech bubble under the
-tab when you hover it, or in
-two lines under the tab bar with `display: bar` (longer text ends in an ellipsis; hover to
-read all of it).
+tab when you hover it, and with `display: bar` also in two lines under the tab bar (longer
+text ends in an ellipsis; hover the tab to read all of it).
 
 It is off until you turn it on, because it sends what is on the screen to the provider:
 
@@ -602,6 +636,7 @@ cd src-tauri && cargo test
 pnpm exec tsc --noEmit
 pnpm test:mouse
 pnpm test:command-suggest
+pnpm test:panes
 ```
 
 ## Icons
