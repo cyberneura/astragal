@@ -30,6 +30,7 @@ Code comments are still in Japanese at the moment. cyberneura's other public rep
 | `src/command-suggest.ts` / `src/command-suggest-state.ts` / `src-tauri/src/command_suggest.rs` | Down at an empty prompt suggests the next command (key handling and pasting / the pure checks / the prompt and reply parsing. Disabled by default) |
 | `src/remote-drop.ts` / `src-tauri/src/remote_drop.rs` | Dropping files onto a tab running ssh to send them with scp (drop zone and confirmation dialog / interpreting the ssh argv and building scp arguments) |
 | `src/mouse-integration.ts` / `src/mouse-gate.ts` / `src-tauri/src/mouse_integration.rs` | Mouse integration ON / OFF (tab bar button, View menu, tray menu / the gatekeeper that stops xterm's mouse reports / app-wide state and menu check marks) |
+| `src/pane-layout.ts` | Split panes: the grid size from the breakpoints and which session goes in which slot (pure; tested by `pnpm test:panes`). `tabs.ts` applies it to the DOM |
 | `src/search.ts` | The Cmd+F search bar (xterm-addon-search). One per window; it searches the active tab |
 | `src/main.ts` / `src/small.ts` | Entry points for the main window / the popover |
 | `src/about.ts` / `src/built.ts` / `src-tauri/src/about.rs` | The window opened from About in the tray menu. Shows the build time in local time below the version (`built_at` / `zone` from `app_info`; the line is formatted in `built.ts`) |
@@ -101,9 +102,20 @@ Design invariants:
   The window's `hide_on_blur` has different defaults for main and small, so the front end sends null when it equals the default
 - Writes are serialized with `WRITE_LOCK` and renamed from a temporary file in the same directory. For a symlink,
   the canonicalized target is written. `<name>.bak` is created only when it does not exist (= before the first overwrite). The original permissions are carried over
-- Settings are read only once at startup (`AppState.config` is immutable), so changes take effect on restart (`settings_restart`
-  = `AppHandle::restart`). Making them apply live would require turning `AppState.config` into a Mutex, re-registering the
-  hotkeys and notifying each window
+- Font, theme and panes apply on save without a restart; everything else is read once at startup (`AppState.config`
+  is immutable) and takes effect on restart (`settings_restart` = `AppHandle::restart`). The live part is
+  `AppState.display` (`config::DisplayConfig`): after a save, `settings::live_display` builds it from the saved file,
+  keeping the running value for keys `config_override_command` sets (the command is not rerun on save, since it can
+  wait for 1Password), `get_config` serves it to windows created later, and `display-config-changed` goes to main and
+  small (`applyDisplayConfig` in `tabs.ts`; it rewrites the shared `AppConfig` object, resets per-tab font zoom, and
+  relayouts). `SaveOutcome.restart_needed` comes from `settings::needs_restart` (any other leaf that differs from the
+  running config, ignoring overridden keys) or a changed `config_override_command`, so Restart Now only appears when it
+  is needed. Both sanitize the saved config first, as startup does: Edit as Text skips the per-field validation, and
+  comparing an unsanitized file with the sanitized running config would ask for a restart on every save.
+  `needs_restart` walks the YAML trees instead of dotted paths, since env names and theme keys may contain dots.
+  Windows created before a save resync from `get_config` right after subscribing, and a session that finishes
+  starting after a save gets the current font and theme. Making the rest live would require re-registering the
+  hotkeys and re-initialising each feature
 - `settings_*` commands are restricted by `require_settings_window` to calls from the Settings window
 - The override test run (`settings_test_override`) returns only the number of keys. Even when the merged result cannot be used,
   it does not show the serde message (which may contain values), only the key names. Execution failures are also turned by
@@ -161,6 +173,38 @@ straight to the pty for vim and the like.
 `xterm-addon-search` 0.13 discards its line text cache only on cursor moves,
 so when the prompt returns to the same position new output is not searchable. `createSearchAddon`
 works around this by calling the private `_destroyLinesCache` on every write.
+
+## Split panes (CYBERNEURA-DEV-1477)
+
+`#terminals` is split into a grid of slots by `panes.column_breakpoints` / `row_breakpoints` (points, measured on
+`#terminals`, so the chat pane is not counted). The user-facing rules are in "Split panes" in `README.md`. Design premises:
+
+- **Session elements are never reparented.** Every `.terminal-container` stays a direct child of `#terminals` and is
+  moved with `left / top / width / height` in % (`placeElement`). Moving an xterm element drops the textarea's focus
+  (and an IME composition in progress). Background tabs are `display: none`, as before
+- A slot is `row * 4 + col`, independent of the grid size, so a terminal keeps its slot when columns or rows are
+  added. `fitLayout` decides the new arrangement on a grid change: the focused session is moved into the grid rather
+  than evicted, empty slots take the session that last sat there (`lastSlot`), then MRU order
+- `activeTabId` is the session in the focused slot, and is null when the focused pane is empty. Everything that
+  followed "the active tab" (search, Ask AI, Down suggestions, chat, tab summary, scp drop) follows the focused pane
+  through `render`, which runs the sync functions only when the active session changes (a resize must not cancel a
+  suggestion). When the focus is on an empty pane, DOM focus goes to the `.pane` element itself; leaving it in the
+  previous terminal's textarea would send keystrokes to a shell other than the framed one
+- `.pane` elements are frames over the terminals (`z-index: 1`, `pointer-events: none` unless empty). The overlays are
+  placed on the focused pane through `--pane-*` custom properties that `render` writes on `#terminals`
+- A pane is activated by `pointerdown` as well as `focusin`: while xterm reports the mouse to the app the textarea may not
+  get focus. Dropped files activate the pane under the pointer (`activatePaneAt`) so that an scp drop never goes to the ssh host
+  of another pane. Tauri types the drop position as `PhysicalPosition`, but on macOS wry 0.55 passes
+  `draggingLocation` in points unscaled (tauri-runtime-wry only wraps it), so only Windows (WebView2 client pixels)
+  is divided by `devicePixelRatio`. Recheck this when upgrading wry
+- The grid is recomputed by a `ResizeObserver` on `#terminals` (window size and the summary bar). A 0 size (hidden) is
+  ignored, otherwise hiding would fold the grid and push panes into the background
+- Cmd+Option+arrows are always taken on macOS (xterm does not send Cmd keys). Alt+arrows on Windows are taken only
+  while split, so a single pane still sends them to the shell
+- `tests/panes-harness.html` runs the real `tabs.ts` and xterm with mocked IPC (`pnpm exec vite --port 1430`, then
+  open `/tests/panes-harness.html`; `setArea(w, h)` resizes the area). On 2026-12-05 growing to 2 x 2 and back,
+  click / keyboard focus, background tabs, empty panes, Cmd+T and closing were checked there in Chrome.
+  **Not yet verified on a real machine**
 
 ## Mouse integration ON / OFF (CYBERNEURA-DEV-1262)
 
@@ -331,6 +375,13 @@ and `chat_window.rs` widens and restores the window. It is not created in small.
 
 - `#terminal-pane` on the left of `#workspace` holds the tab bar, summary and terminal, and the chat on the right
   uses the window from its top edge. The chat header is a compact 3 lines: provider / path / context
+- The chat has a width in points (`--chat-width`, `src/chat/resizer.ts`), not a ratio. `set_chat_open(open, width)`
+  widens the window by that width on open (up to the screen) and, on close, narrows it by exactly what the open
+  added (kept in `ChatWindowState`; 0 when opened maximized), not below 480 (tauri.conf.json `minWidth`). Narrowing by
+  the chat's width at close time instead drifts: CSS can shrink the chat below the requested width, and a drag changes
+  it. So opening keeps the terminal width (except at the screen edge), and closing restores the window Dragging `.chat-resizer` only moves the border inside
+  the window and saves the width in `localStorage` (`astragal.chat.width`); the first open uses half the terminal width,
+  the old 2:1 ratio
 - Follow is OFF by default per tab. With Codex's `turn/start.cwd`, the local OSC 7 cwd is passed on the next send,
   and the thread is kept. It is not changed while running. When OFF, the cwd being shown is fixed.
   A remote OSC 7 resets the cwd to unknown, and if it is unknown while following, sending is stopped.
@@ -426,7 +477,7 @@ summary. Design premises:
   are limited to one by Rust's `CLI_LOCK`). If output resumes after entering the wait queue, it is removed from the queue and
   waits again. The same text as last time is not sent (on failure it is not remembered and is resent after the next output).
   It reads the normal buffer (even while vim etc. is shown, it reads what was typed in the shell before that)
-- With `display: tooltip` the summary is shown by our own speech-bubble tooltip (`src/tab-tooltip.ts`, placement in
+- The summary is always shown by our own speech-bubble tooltip on hover (`display: bar` adds the bar as well) (`src/tab-tooltip.ts`, placement in
   `src/tab-tooltip-position.ts`, tested by `pnpm test:tooltip`; CYBERNEURA-DEV-1467), not the `title` attribute.
   Tab buttons must not get a `title` as well (both would show). The bubble is one fixed element on `<body>` (the tab bar's
   `overflow-x: auto` would clip it), appears 400 ms after hovering, and closing a tab must call `detachTabTooltip`

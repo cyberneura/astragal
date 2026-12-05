@@ -10,7 +10,7 @@
 //! - 構造から書き直すのでコメントは消える。初回の上書き前に `<name>.bak` を残す
 //! - API キーの値は webview に渡さない。「設定されているか」だけを返す
 
-use crate::config::{self, Config, CONFIG_OVERRIDE_COMMAND_KEY};
+use crate::config::{self, Config, CONFIG_OVERRIDE_COMMAND_KEY, MAX_PANE_BREAKPOINTS};
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
 use std::path::{Path, PathBuf};
@@ -94,6 +94,16 @@ pub struct FieldError {
 pub struct SaveOutcome {
     /// 今回の保存で初めて作ったバックアップのパス
     pub backup: Option<String>,
+    /// 再起動しないと反映されない変更が (今回より前の保存の分も含めて) ファイルにあるか。
+    /// 呼び出し側 (lib.rs) が動いている設定と比べて埋める
+    pub restart_needed: bool,
+    /// 書いた内容を起動時と同じ読み方 (override は除く) で読んだもの。再起動せずに反映する
+    /// 設定を取り出すために使う。API キーを含むので webview には送らない
+    #[serde(skip)]
+    pub config: Config,
+    /// 書いた内容の config_override_command
+    #[serde(skip)]
+    pub override_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -228,6 +238,21 @@ pub fn validate(config: &Config, override_command: &str) -> Vec<FieldError> {
             }
         }
     }
+    for (path, values) in [
+        ("panes.column_breakpoints", &config.panes.column_breakpoints),
+        ("panes.row_breakpoints", &config.panes.row_breakpoints),
+    ] {
+        let ascending = values.windows(2).all(|pair| pair[0] < pair[1]);
+        if values.len() > MAX_PANE_BREAKPOINTS || values.contains(&0) || !ascending {
+            push(
+                path,
+                format!(
+                    "Up to {MAX_PANE_BREAKPOINTS} ascending numbers greater than 0, \
+                     or empty to never split."
+                ),
+            );
+        }
+    }
     for (path, value) in [
         ("hotkeys.window", &config.hotkeys.window),
         ("hotkeys.small_window", &config.hotkeys.small_window),
@@ -320,7 +345,8 @@ pub fn save(
     })?;
     let doc = build_document(request, &old_doc, overridden)?;
     // 書く前に、起動時と同じ読み方で読めることを確かめる
-    config::parse_config(doc.clone(), &target)?;
+    let config = config::parse_config(doc.clone(), &target)?;
+    let override_command = config::override_command(&doc)?;
     let yaml = serde_yaml::to_string(&Value::Mapping(doc))
         .map_err(|e| format!("Failed to write the settings as YAML: {e}"))?;
     let text = if yaml.trim() == "{}" {
@@ -329,19 +355,118 @@ pub fn save(
         format!("{SAVED_HEADER}{yaml}")
     };
     let backup = write_with_backup(&target, &text)?;
-    Ok(SaveOutcome { backup })
+    Ok(SaveOutcome {
+        backup,
+        restart_needed: false,
+        config,
+        override_command,
+    })
 }
 
 /// テキスト編集の内容で書き直す。起動時と同じ読み方 (override は除く) で読めないものは書かない。
 pub fn save_text(path: &Path, text: &str) -> Result<SaveOutcome, SaveError> {
     let source = path.display().to_string();
     let doc = config::parse_mapping(text, &source)?;
-    config::override_command(&doc)?;
-    config::parse_config(doc, path)?;
+    let override_command = config::override_command(&doc)?;
+    let config = config::parse_config(doc, path)?;
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let target = write_target(path)?;
     let backup = write_with_backup(&target, text)?;
-    Ok(SaveOutcome { backup })
+    Ok(SaveOutcome {
+        backup,
+        restart_needed: false,
+        config,
+        override_command,
+    })
+}
+
+/// 起動時にファイルに書かれていた config_override_command。読めなければ None
+pub fn file_override_command(path: &Path) -> Option<String> {
+    read_local(path)
+        .ok()
+        .and_then(|(_, doc, _)| config::override_command(&doc).ok().flatten())
+}
+
+/// 再起動しないと反映されない設定が、保存した内容と動いている設定で違うか。`saved` は
+/// `running` と同じく sanitize してから比べる (起動時に直される値で毎回「再起動が要る」と出ないように)。
+///
+/// フォント・テーマ・ペイン (live_display で反映する) と、config_override_command が上書きして
+/// いるキー (ファイルの値は使われない) は比べない。ドットを含むキー (環境変数名や
+/// テーマの色名) があるので、パスも override のキーもドットで繋がず、階層ごとの名前で比べる。
+pub fn needs_restart(saved: &Config, running: &Config, overridden: &[Vec<String>]) -> bool {
+    let saved = sanitized(saved);
+    let (Ok(saved), Ok(running)) = (to_mapping(&saved), to_mapping(running)) else {
+        return true;
+    };
+    fn differs(a: Option<&Value>, b: Option<&Value>, path: &mut Vec<String>, overridden: &[Vec<String>]) -> bool {
+        // 上書きされたキーそのものか、その下のキーは比べない (先祖の mapping は辿り続ける)
+        if overridden.iter().any(|key| path.starts_with(key)) {
+            return false;
+        }
+        match (a, b) {
+            (Some(Value::Mapping(a)), Some(Value::Mapping(b))) => a.keys().chain(b.keys()).any(|key| {
+                path.push(key.as_str().map(str::to_string).unwrap_or_else(|| format!("{key:?}")));
+                let changed = differs(a.get(key), b.get(key), path, overridden);
+                path.pop();
+                changed
+            }),
+            _ => a != b,
+        }
+    }
+    saved.keys().chain(running.keys()).any(|key| {
+        let name = key.as_str().unwrap_or_default();
+        if ["font", "theme", "panes"].contains(&name) {
+            return false;
+        }
+        differs(saved.get(key), running.get(key), &mut vec![name.to_string()], overridden)
+    })
+}
+
+/// 保存した内容から、再起動せずに反映する設定を作る。`saved` は起動時と同じく sanitize してから
+/// 使う (テキスト保存は欄ごとの検査を通らないので、使えない値を再起動した時と同じ値に直す)。
+///
+/// config_override_command が上書きしているキーは、ファイルの値ではなく今効いている値
+/// (`current`) を残す。override の結果は起動時のもので、保存のたびに実行し直さない
+/// (1Password の承認待ちで保存が止まるため)。
+pub fn live_display(saved: &Config, current: &config::DisplayConfig, overridden: &[Vec<String>]) -> config::DisplayConfig {
+    // 上書きされたキーそのものか、その先祖 (階層ごとの名前で比べる。テーマの色名にはドットを含められる)
+    let keep = |path: &[&str]| {
+        overridden
+            .iter()
+            .any(|key| path.len() >= key.len() && key.iter().zip(path).all(|(a, b)| a == b))
+    };
+    let saved = &sanitized(saved);
+    let mut display = config::DisplayConfig::from_config(saved);
+    if keep(&["font", "family"]) {
+        display.font.family = current.font.family.clone();
+    }
+    if keep(&["font", "size"]) {
+        display.font.size = current.font.size;
+    }
+    let names: Vec<String> = saved.theme.keys().chain(current.theme.keys()).cloned().collect();
+    for name in names {
+        if !keep(&["theme", name.as_str()]) {
+            continue;
+        }
+        match current.theme.get(&name) {
+            Some(value) => display.theme.insert(name, value.clone()),
+            None => display.theme.remove(&name),
+        };
+    }
+    if keep(&["panes", "column_breakpoints"]) {
+        display.panes.column_breakpoints = current.panes.column_breakpoints.clone();
+    }
+    if keep(&["panes", "row_breakpoints"]) {
+        display.panes.row_breakpoints = current.panes.row_breakpoints.clone();
+    }
+    display
+}
+
+/// 起動時と同じ直し方をした設定 (警告は捨てる)
+fn sanitized(config: &Config) -> Config {
+    let mut fixed = config.clone();
+    fixed.sanitize();
+    fixed
 }
 
 /// テキスト編集に出すファイルの中身。無ければ空。
@@ -879,6 +1004,206 @@ mod tests {
             ]
         );
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn unusable_pane_breakpoints_are_reported_and_not_saved() {
+        // Arrange
+        let path = temp_dir("panes-invalid").join("config.yaml");
+        let mut config = Config::default();
+        config.panes.column_breakpoints = vec![2000, 1000];
+        config.panes.row_breakpoints = vec![500, 1000, 1500, 2000];
+
+        // Act
+        let result = save(&path, &request(config), &[]);
+
+        // Assert
+        let Err(SaveError::Invalid { errors }) = result else {
+            panic!("should be invalid: {result:?}");
+        };
+        let paths: Vec<&str> = errors.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, vec!["panes.column_breakpoints", "panes.row_breakpoints"]);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn empty_pane_breakpoints_are_written_so_splitting_stays_off() {
+        // Arrange
+        let path = temp_dir("panes-empty").join("config.yaml");
+        let mut config = Config::default();
+        config.panes.row_breakpoints = Vec::new();
+
+        // Act
+        save(&path, &request(config), &[]).expect("should save");
+
+        // Assert
+        let loaded = reload(&path);
+        assert!(loaded.panes.row_breakpoints.is_empty());
+        assert_eq!(loaded.panes.column_breakpoints, vec![1100]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("column_breakpoints"), "defaults are pruned: {text}");
+    }
+
+    #[test]
+    fn live_display_takes_the_saved_font_theme_and_panes() {
+        // Arrange
+        let current = config::DisplayConfig::from_config(&Config::default());
+        let mut saved = Config::default();
+        saved.font.size = 16.0;
+        saved.theme.insert("background".into(), "#000000".into());
+        saved.panes.column_breakpoints = vec![1200, 2400];
+
+        // Act
+        let display = live_display(&saved, &current, &[]);
+
+        // Assert
+        assert_eq!(display.font.size, 16.0);
+        assert_eq!(display.theme.get("background").map(String::as_str), Some("#000000"));
+        assert_eq!(display.panes.column_breakpoints, vec![1200, 2400]);
+    }
+
+    #[test]
+    fn live_display_keeps_the_values_the_override_command_set() {
+        // Arrange: the override made the font 20 and the background red at startup
+        let mut running = Config::default();
+        running.font.size = 20.0;
+        running.theme.insert("background".into(), "#ff0000".into());
+        running.panes.row_breakpoints = vec![900];
+        let current = config::DisplayConfig::from_config(&running);
+        let overridden: Vec<Vec<String>> = [["font", "size"], ["theme", "background"], ["panes", "row_breakpoints"]]
+            .iter()
+            .map(|key| key.iter().map(|part| part.to_string()).collect())
+            .collect();
+        let mut saved = Config::default();
+        saved.font.size = 14.0;
+        saved.font.family = "Menlo".into();
+        saved.theme.insert("foreground".into(), "#eeeeee".into());
+
+        // Act
+        let display = live_display(&saved, &current, &overridden);
+
+        // Assert
+        assert_eq!(display.font.size, 20.0);
+        assert_eq!(display.font.family, "Menlo");
+        assert_eq!(display.theme.get("background").map(String::as_str), Some("#ff0000"));
+        assert_eq!(display.theme.get("foreground").map(String::as_str), Some("#eeeeee"));
+        assert_eq!(display.panes.row_breakpoints, vec![900]);
+    }
+
+    #[test]
+    fn an_overridden_theme_key_does_not_pin_another_whose_name_it_extends() {
+        // Arrange: the override sets the theme key "background.extra"; the user changes "background"
+        let mut running = Config::default();
+        running.theme.insert("background.extra".into(), "#ff0000".into());
+        let current = config::DisplayConfig::from_config(&running);
+        let mut saved = running.clone();
+        saved.theme.insert("background".into(), "#000000".into());
+        let overridden = vec![vec!["theme".to_string(), "background.extra".to_string()]];
+
+        // Act
+        let display = live_display(&saved, &current, &overridden);
+
+        // Assert
+        assert_eq!(display.theme.get("background").map(String::as_str), Some("#000000"));
+        assert_eq!(display.theme.get("background.extra").map(String::as_str), Some("#ff0000"));
+    }
+
+    #[test]
+    fn text_saved_unusable_values_apply_as_a_restart_would() {
+        // Arrange: Edit as Text is not validated field by field; the font runs at 20 now
+        let mut running = Config::default();
+        running.font.size = 20.0;
+        let current = config::DisplayConfig::from_config(&running);
+        let mut saved = Config::default();
+        saved.font.size = 0.0;
+        saved.panes.column_breakpoints = vec![3000, 0, 1000];
+
+        // Act
+        let display = live_display(&saved, &current, &[]);
+
+        // Assert
+        assert_eq!(display.font.size, Config::default().font.size);
+        assert_eq!(display.panes.column_breakpoints, vec![1000, 3000]);
+    }
+
+    #[test]
+    fn values_fixed_at_startup_do_not_ask_for_a_restart_on_every_save() {
+        // Arrange: the file says 5; startup raised it to the minimum
+        let mut running = Config::default();
+        running.tab_summary.interval_seconds = 5;
+        running.sanitize();
+        let mut saved = Config::default();
+        saved.tab_summary.interval_seconds = 5;
+
+        // Act
+        let restart = needs_restart(&saved, &running, &[]);
+
+        // Assert
+        assert!(!restart);
+    }
+
+    #[test]
+    fn an_overridden_variable_does_not_hide_another_whose_name_extends_it() {
+        // Arrange: the override sets APP; the user changes APP.MODE, a different variable
+        let mut running = Config::default();
+        running.shell.env.insert("APP".into(), "from-override".into());
+        running.shell.env.insert("APP.MODE".into(), "dev".into());
+        let mut saved = running.clone();
+        saved.shell.env.insert("APP.MODE".into(), "prod".into());
+        let overridden = vec![vec!["shell".to_string(), "env".to_string(), "APP".to_string()]];
+
+        // Act
+        let restart = needs_restart(&saved, &running, &overridden);
+
+        // Assert
+        assert!(restart);
+    }
+
+    #[test]
+    fn a_changed_environment_variable_with_a_dot_needs_a_restart() {
+        // Arrange
+        let mut running = Config::default();
+        running.shell.env.insert("APP.MODE".into(), "dev".into());
+        let mut saved = running.clone();
+        saved.shell.env.insert("APP.MODE".into(), "prod".into());
+
+        // Act
+        let restart = needs_restart(&saved, &running, &[]);
+
+        // Assert
+        assert!(restart);
+    }
+
+    #[test]
+    fn font_theme_and_pane_changes_need_no_restart() {
+        // Arrange
+        let running = Config::default();
+        let mut saved = Config::default();
+        saved.font.size = 18.0;
+        saved.theme.insert("background".into(), "#000000".into());
+        saved.panes.column_breakpoints = vec![900];
+
+        // Act
+        let restart = needs_restart(&saved, &running, &[]);
+
+        // Assert
+        assert!(!restart);
+    }
+
+    #[test]
+    fn other_changes_need_a_restart_unless_overridden() {
+        // Arrange
+        let running = Config::default();
+        let mut saved = Config::default();
+        saved.terminal.close_on_exit = false;
+
+        // Act
+        let plain = needs_restart(&saved, &running, &[]);
+        let overridden = needs_restart(&saved, &running, &[vec!["terminal".to_string(), "close_on_exit".to_string()]]);
+
+        // Assert
+        assert!(plain);
+        assert!(!overridden, "the file value of an overridden key is not used");
     }
 
     #[cfg(unix)]

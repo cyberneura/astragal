@@ -1,7 +1,7 @@
 {
   "name": "astragal",
   "private": true,
-  "version": "1.6.0",
+  "version": "1.7.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,12 +12,13 @@
     "deploy:local": "sh scripts/local-deploy.sh",
     "winget:submit": "sh scripts/winget-submit.sh",
     "notices": "bash scripts/generate-third-party-notices.sh",
-    "test:chat": "node --experimental-strip-types --test tests/chat-context.test.ts tests/chat-queue.test.ts tests/chat-scroll.test.ts tests/chat-protocol.test.mjs",
+    "test:chat": "node --experimental-strip-types --test tests/chat-context.test.ts tests/chat-queue.test.ts tests/chat-scroll.test.ts tests/chat-resizer.test.ts tests/chat-protocol.test.mjs",
     "test:mouse": "node --experimental-strip-types --test tests/mouse-gate.test.ts",
     "test:settings": "node --experimental-strip-types --test tests/settings-fields.test.ts",
     "test:command-suggest": "node --experimental-strip-types --test tests/command-suggest.test.ts",
     "test:about": "node --experimental-strip-types --test tests/built.test.ts",
-    "test:tooltip": "node --experimental-strip-types --test tests/tab-tooltip.test.ts"
+    "test:tooltip": "node --experimental-strip-types --test tests/tab-tooltip.test.ts",
+    "test:panes": "node --experimental-strip-types --test tests/pane-layout.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

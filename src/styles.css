@@ -133,6 +133,12 @@ html, body {
   color: #e6e6e6;
 }
 
+/* 分割時、フォーカス中ではない別のペインに出ているタブ */
+.tab-button.in-pane {
+  color: #c8c8c8;
+  box-shadow: inset 0 -2px 0 #4d4d4d;
+}
+
 .tab-close {
   display: inline-flex;
   align-items: center;
@@ -249,12 +255,70 @@ html, body {
   background: var(--terminal-background);
 }
 
+/* 位置と大きさは tabs.ts がペインのスロットに合わせて % で書き込む */
 .terminal-container {
   position: absolute;
   top: 0;
   left: 0;
-  right: 0;
-  bottom: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* ── Panes (CYBERNEURA-DEV-1477) ──────────────────────────────────────────── */
+
+/* スロットごとの枠。ターミナルの上に重ねる。ターミナルがいる間はクリックを素通しし、
+   空のペインの時だけ案内を出してクリックを受ける */
+.pane {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  outline: none;
+}
+
+.pane.empty {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.pane-hint {
+  display: none;
+  color: #4d4d4d;
+  font-size: 13px;
+}
+
+.pane.empty:not(.starting) > .pane-hint {
+  display: block;
+}
+
+.pane.empty:not(.starting):hover > .pane-hint {
+  color: #6f6f6f;
+}
+
+.pane > .startup-error {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+}
+
+/* 起動に失敗した理由が出ている時は案内を重ねない */
+.pane:has(> .startup-error) > .pane-hint {
+  display: none;
+}
+
+/* 区切り線は右と下だけに引く (隣り合うペインで二重にならないように) */
+#terminals.split .pane:not(.last-col) {
+  border-right: 1px solid #2a2a2a;
+}
+
+#terminals.split .pane:not(.last-row) {
+  border-bottom: 1px solid #2a2a2a;
+}
+
+#terminals.split .pane.focused {
+  box-shadow: inset 0 0 0 1px #3a6ea5;
 }
 
 .terminal-container .xterm {
@@ -290,10 +354,11 @@ html, body {
 /* ── Search Bar (Cmd+F) ───────────────────────────────────────────────────── */
 
 /* ターミナルの右上に重ねる。#terminals が position: relative */
+/* 分割時はフォーカス中のペインの角に出す (--pane-* は tabs.ts が書き込む) */
 #search-bar {
   position: absolute;
-  top: 6px;
-  right: 14px;
+  top: calc(var(--pane-top, 0%) + 6px);
+  right: calc(var(--pane-right, 0%) + 14px);
   z-index: 10;
   display: flex;
   align-items: center;
@@ -366,13 +431,13 @@ html, body {
 
 #ai-bar {
   position: absolute;
-  left: 50%;
-  bottom: 12px;
+  left: calc(var(--pane-left, 0%) + var(--pane-width, 100%) / 2);
+  bottom: calc(var(--pane-bottom, 0%) + 12px);
   z-index: 10;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  width: min(560px, calc(100% - 28px));
+  width: min(560px, calc(var(--pane-width, 100%) - 28px));
   padding: 6px;
   background: #2a2a2a;
   border: 1px solid #3a3a3a;
@@ -431,7 +496,10 @@ html, body {
 /* ssh で繋いでいるタブにファイルをドラッグしている間、ターミナル全体に重ねる */
 #drop-zone {
   position: absolute;
-  inset: 6px;
+  top: calc(var(--pane-top, 0%) + 6px);
+  right: calc(var(--pane-right, 0%) + 6px);
+  bottom: calc(var(--pane-bottom, 0%) + 6px);
+  left: calc(var(--pane-left, 0%) + 6px);
   z-index: 20;
   display: flex;
   align-items: center;
@@ -587,6 +655,9 @@ html, body {
 
 .startup-error,
 .empty-notice {
+  /* 空のペインの枠 (.pane) より手前に出して、選択してコピーできるようにする */
+  position: relative;
+  z-index: 2;
   padding: 16px;
   color: #ff5f5a;
   font-family: ui-monospace, Menlo, monospace;
@@ -612,10 +683,10 @@ html, body {
 
 #command-suggest-status {
   position: absolute;
-  right: 12px;
-  bottom: 12px;
+  right: calc(var(--pane-right, 0%) + 12px);
+  bottom: calc(var(--pane-bottom, 0%) + 12px);
   z-index: 10;
-  max-width: min(560px, calc(100% - 28px));
+  max-width: min(560px, calc(var(--pane-width, 100%) - 28px));
   padding: 4px 10px;
   background: #2a2a2a;
   border: 1px solid #3a3a3a;

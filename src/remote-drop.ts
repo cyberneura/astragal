@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Session } from "./terminal";
+import { IS_WINDOWS } from "./platform";
 
 // ── Drop to Remote (scp) ─────────────────────────────────────────────────────
 //
@@ -28,6 +29,9 @@ const LISTED_FILES_MAX = 5;
 const DONE_CLOSE_MS = 1200;
 
 let getActiveSession: () => Session | undefined;
+let activatePaneAt: (x: number, y: number) => void;
+/** ドロップゾーンを出すか問い合わせた時のタブ。ドラッグ中に別のペインへ移ったら問い合わせ直す */
+let zoneTabId: number | null = null;
 let zone: HTMLElement;
 let zoneLabel: HTMLElement;
 let dialog: HTMLElement;
@@ -44,24 +48,39 @@ let dragSeq = 0;
 let pending: { tabId: number; key: string; paths: string[] } | null = null;
 let busy = false;
 
+/**
+ * @param activateAt 指した点 (CSS px) の下のペインをアクティブにする。分割している時、
+ *   ドロップ先をカーソルの下のペインにするため
+ */
 export async function initRemoteDrop(
   container: HTMLElement,
   activeSession: () => Session | undefined,
+  activateAt: (x: number, y: number) => void,
 ): Promise<void> {
   getActiveSession = activeSession;
+  activatePaneAt = activateAt;
   buildZone(container);
   buildDialog(container);
   try {
     await getCurrentWebview().onDragDropEvent(({ payload }) => {
       switch (payload.type) {
         case "enter":
+          pointAt(payload.position);
           void showZoneIfRemote(++dragSeq);
+          break;
+        case "over":
+          pointAt(payload.position);
+          if (!pending && (getActiveSession()?.id ?? null) !== zoneTabId) {
+            zone.hidden = true;
+            void showZoneIfRemote(++dragSeq);
+          }
           break;
         case "leave":
           dragSeq++;
           zone.hidden = true;
           break;
         case "drop":
+          pointAt(payload.position);
           dragSeq++;
           zone.hidden = true;
           void confirmDrop(payload.paths);
@@ -72,6 +91,21 @@ export async function initRemoteDrop(
     // 受け取れなくてもターミナルは使えるので、初期化は止めない
     console.error("Failed to subscribe to drag-and-drop events:", e);
   }
+}
+
+/**
+ * Tauri は位置を PhysicalPosition として渡すが、単位は OS で違う。macOS の wry は
+ * draggingLocation のポイントをそのまま渡す (tauri-runtime-wry も変換せずに包むだけ) ので、
+ * 倍率で割ると Retina では半分の位置になり別のペインを指す。Windows の WebView2 は
+ * クライアント座標のピクセルなので、そちらだけ CSS px に直す。
+ * 確認ダイアログを出している間はペインを動かさない。
+ */
+function pointAt(position: { x: number; y: number }): void {
+  if (pending) {
+    return;
+  }
+  const scale = IS_WINDOWS ? window.devicePixelRatio : 1;
+  activatePaneAt(position.x / scale, position.y / scale);
 }
 
 function buildZone(container: HTMLElement): void {
@@ -154,6 +188,7 @@ async function remoteTarget(tabId: number): Promise<DropTarget | null> {
 
 async function showZoneIfRemote(seq: number): Promise<void> {
   const session = getActiveSession();
+  zoneTabId = session?.id ?? null;
   if (!session || pending) {
     return;
   }

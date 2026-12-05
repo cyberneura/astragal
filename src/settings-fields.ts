@@ -67,6 +67,29 @@ export function parseLines(text: string): string[] {
     .filter((line) => line !== "");
 }
 
+export type ParsedNumbers = { ok: true; value: number[] } | { ok: false; message: string };
+
+/**
+ * Parses pane breakpoints ("1500, 3000"). Commas or spaces separate the values; an empty
+ * field is an empty list (never split). The rules match the Rust side's `validate`.
+ */
+export function parseBreakpoints(text: string, max: number): ParsedNumbers {
+  const values = text
+    .split(/[\s,]+/)
+    .filter((part) => part !== "")
+    .map(Number);
+  if (values.some((value) => !Number.isInteger(value) || value <= 0)) {
+    return { ok: false, message: "Use whole numbers greater than 0." };
+  }
+  if (values.length > max) {
+    return { ok: false, message: `Up to ${max} values.` };
+  }
+  if (values.some((value, i) => i > 0 && value <= values[i - 1])) {
+    return { ok: false, message: "List the values in ascending order." };
+  }
+  return { ok: true, value: values };
+}
+
 export type ParsedMap = { ok: true; value: Record<string, string> } | { ok: false; message: string };
 
 /**

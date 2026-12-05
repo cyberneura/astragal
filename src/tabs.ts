@@ -2,14 +2,17 @@ import { closeAgentChat, syncAgentChat } from "./chat/pane";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
+  applyAppearance,
+  applyTerminalBackground,
   closeSession,
   fitSession,
+  loadConfig,
   setSessionExitHandler,
   showStartupError,
   startSession,
   writeConfigWarning,
 } from "./terminal";
-import type { AppConfig, Session } from "./terminal";
+import type { AppConfig, DisplayConfig, Session } from "./terminal";
 import {
   closeSearch,
   findInTerminal,
@@ -24,13 +27,27 @@ import { closeAi, initAi, openAi, syncAiWithActiveTab } from "./ai";
 import { cancelCommandSuggest } from "./command-suggest";
 import { initRemoteDrop } from "./remote-drop";
 import {
-  displaysInTooltip,
   initTabSummary,
   syncTabSummaryWithActiveTab,
   trackTab,
   untrackTab,
 } from "./tab-summary";
 import { attachTabTooltip, detachTabTooltip, refreshTabTooltip } from "./tab-tooltip";
+import {
+  adjacentCandidate,
+  clampToGrid,
+  colOf,
+  fitLayout,
+  gridFor,
+  inGrid,
+  neighbor,
+  rowOf,
+  slotAt,
+  slotForNewTab,
+  slotRect,
+  slotsOf,
+} from "./pane-layout";
+import type { Direction, Grid, Layout, Slot } from "./pane-layout";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -63,6 +80,7 @@ export interface TabElements {
 // ウインドウごとに別の JS コンテキストで動くので、モジュール変数で持つ。
 
 let tabs: TerminalTab[] = [];
+/** フォーカス中のペインのセッション。空のペインにフォーカスがある時は null */
 let activeTabId: number | null = null;
 /** タブ名の連番。閉じても戻さない (同じ名前のタブが 2 つ並ばないように) */
 let nextTabNumber = 1;
@@ -72,7 +90,7 @@ let nextTabNumber = 1;
  */
 let mruOrder: number[] = [];
 /** Ctrl を押している間だけ立つ、Ctrl+Tab の巡回状態 */
-let cycle: { order: number[]; index: number } | null = null;
+let cycle: { order: number[]; index: number; base: Layout } | null = null;
 /** 起動中 (startSession 待ち) の createTab の数。表示時の補充が二重に走らないように見る */
 let pendingCreates = 0;
 /**
@@ -82,6 +100,30 @@ let pendingCreates = 0;
 const handledLaunches = new Set<number>();
 let elements: TabElements;
 let appConfig: AppConfig;
+
+// ── Panes ────────────────────────────────────────────────────────────────────
+//
+// ターミナル領域はグリッドに分割され、各スロットにセッションを 1 つ出す
+// (CYBERNEURA-DEV-1477)。タブバーは全セッションの一覧のままで、どのスロットにも
+// いないセッションが「背面のタブ」。セッションの要素は #terminals の直下に置いたまま
+// left / top / width / height で動かす。要素を付け替えると xterm の textarea から
+// フォーカスが外れ、IME の変換中なら確定前の文字が失われるため。
+
+let grid: Grid = { cols: 1, rows: 1 };
+let layout: Layout = { slots: new Map(), focused: slotAt(0, 0) };
+/** セッションが最後にいたスロット。ペインが戻ってきた時に元の位置へ戻すため */
+const lastSlot = new Map<number, Slot>();
+/** スロットごとの枠 (分割時の区切り線、空ペインの案内とクリック先) */
+const panes = new Map<Slot, HTMLDivElement>();
+/** ターミナルを起動中のスロットと、その数 (同じスロットへ続けて起動することがある) */
+const startingSlots = new Map<Slot, number>();
+
+const ARROW_DIRECTIONS: Record<string, Direction> = {
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  ArrowUp: "up",
+  ArrowDown: "down",
+};
 
 // ── Tabs ─────────────────────────────────────────────────────────────────────
 
@@ -112,25 +154,33 @@ function createTabButton(
   return { button, label: text };
 }
 
-export async function createTab(launch?: LaunchInfo): Promise<void> {
+/**
+ * @param slot 起動するスロット (空ペインのクリック)。省略すると slotForNewTab で選ぶ
+ */
+export async function createTab(launch?: LaunchInfo, slot?: Slot): Promise<void> {
   pendingCreates++;
   try {
-    await openTab(launch);
+    await openTab(launch, slot);
   } finally {
     pendingCreates--;
   }
 }
 
-async function openTab(launch?: LaunchInfo): Promise<void> {
+async function openTab(launch?: LaunchInfo, requestedSlot?: Slot): Promise<void> {
   clearEmptyNotice();
   // 表示時の補充で作り直す時、前回の起動失敗の表示は古くなっている。成功してから
   // 消すと、並行して失敗した別の試行の表示まで消すので、試す前に消す。
   elements.terminalsContainer
-    .querySelectorAll(":scope > .startup-error")
+    .querySelectorAll(":scope > .startup-error, :scope > .pane > .startup-error")
     .forEach((box) => box.remove());
+
+  const target = requestedSlot ?? slotForNewTab(layoutCountingStarts(), grid);
+  startingSlots.set(target, (startingSlots.get(target) ?? 0) + 1);
+  render();
 
   const element = document.createElement("div");
   element.className = "terminal-container";
+  placeElement(element, target);
   elements.terminalsContainer.appendChild(element);
 
   let session: Session;
@@ -139,9 +189,18 @@ async function openTab(launch?: LaunchInfo): Promise<void> {
   } catch (e) {
     console.error("Failed to create terminal:", e);
     element.remove();
-    showStartupError(elements.terminalsContainer, e);
+    finishStarting(target);
+    showSlotError(target, e);
     return;
   }
+  finishStarting(target);
+  // 起動を待っている間に Settings の保存でフォント・テーマが変わっていることがある
+  // (tabs に載る前なので applyDisplayConfig の対象に入っていない)
+  applyAppearance(session, appConfig);
+  // ペインをクリックした時にそのペインをアクティブにする。xterm がマウスレポートを
+  // アプリへ送っている間は textarea にフォーカスが移らないことがあるので、pointerdown も見る
+  element.addEventListener("pointerdown", () => activateSession(session.id), true);
+  element.addEventListener("focusin", () => activateSession(session.id));
 
   const { button, label } = createTabButton(session.id, tabLabel(launch));
   // ホバーで出す吹き出し (tab-tooltip.ts)。要約が無ければ -e のコマンドの全文を出す
@@ -154,9 +213,7 @@ async function openTab(launch?: LaunchInfo): Promise<void> {
     title: () => label.textContent ?? "",
     apply: (title, summary) => {
       label.textContent = title;
-      if (displaysInTooltip()) {
-        tooltipSummary = summary;
-      }
+      tooltipSummary = summary;
       // 名前が変わるとタブの幅が変わり、右隣のタブに出ている吹き出しの位置もずれる
       refreshTabTooltip();
     },
@@ -174,7 +231,44 @@ async function openTab(launch?: LaunchInfo): Promise<void> {
       showEmptyNotice();
     }
   });
-  switchToTab(session.id);
+  // 起動を待っている間にグリッドが縮んでスロットが消えていたら、フォーカス中のペインに出す
+  const slot = inGrid(target, grid) ? target : layout.focused;
+  const slots = new Map(layout.slots);
+  slots.set(slot, session.id);
+  setLayout({ slots, focused: slot });
+  touchMru(session.id);
+  focusActive();
+}
+
+/** 起動中のスロットも埋まっているものとして扱った配置 (続けて開いたタブを同じ空ペインに重ねない) */
+function layoutCountingStarts(): Layout {
+  const slots = new Map(layout.slots);
+  for (const slot of startingSlots.keys()) {
+    if (!slots.has(slot)) {
+      slots.set(slot, -1);
+    }
+  }
+  return { slots, focused: layout.focused };
+}
+
+function finishStarting(slot: Slot): void {
+  const count = (startingSlots.get(slot) ?? 1) - 1;
+  if (count > 0) {
+    startingSlots.set(slot, count);
+  } else {
+    startingSlots.delete(slot);
+  }
+  render();
+}
+
+/** 起動の失敗を、起動しようとしたペインに出す。そのペインがもう無ければ領域全体に出す */
+function showSlotError(slot: Slot, error: unknown): void {
+  const pane = panes.get(slot);
+  if (pane && !layout.slots.has(slot)) {
+    showStartupError(pane, error);
+    return;
+  }
+  showStartupError(elements.terminalsContainer, error);
 }
 
 function tabLabel(launch?: LaunchInfo): string {
@@ -242,8 +336,7 @@ function switchToTab(tabId: number) {
 }
 
 /**
- * 表示だけを切り替える。最近使った順は動かさないので、Ctrl+Tab の巡回中の
- * プレビューにも使える (確定は Ctrl を離した時)。
+ * 表示だけを切り替える。最近使った順は動かさない (Ctrl+Tab の巡回中のプレビューは previewTab)。
  *
  * @returns そのタブが存在して切り替えられたか
  */
@@ -253,22 +346,269 @@ function showTab(tabId: number): boolean {
   if (!tabs.some((tab) => tab.session.id === tabId)) {
     return false;
   }
-  tabs.forEach((tab) => {
-    const isActive = tab.session.id === tabId;
-    tab.element.style.display = isActive ? "block" : "none";
+  // 既にペインに出ていればそこへフォーカスを移す。背面のタブならフォーカス中のペインに
+  // 出し、そこにいたセッションを背面へ回す (1 ペインでは従来のタブ切り替えと同じ)
+  const shownAt = slotOfSession(tabId);
+  if (shownAt !== undefined) {
+    setLayout({ slots: layout.slots, focused: shownAt });
+  } else {
+    const slots = new Map(layout.slots);
+    slots.set(layout.focused, tabId);
+    setLayout({ slots, focused: layout.focused });
+  }
+  focusActive();
+  return true;
+}
+
+function slotOfSession(tabId: number): Slot | undefined {
+  for (const [slot, id] of layout.slots) {
+    if (id === tabId) {
+      return slot;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 配置を差し替える。ペインから外れたセッションは、いたスロットを覚えておく。
+ *
+ * Ctrl+Tab のプレビュー以外で配置が変わったら、巡回はその時点で確定する。巡回は開始時の
+ * 配置 (cycle.base) から毎回組み直すので、続けると間に起きた変更 (閉じたタブの補充、
+ * 新しいタブ、グリッドの変化) が次のプレビューで消える。
+ */
+function setLayout(next: Layout, preview = false): void {
+  if (!preview) {
+    commitCycle();
+  }
+  const shown = new Set(next.slots.values());
+  for (const [slot, id] of layout.slots) {
+    if (!shown.has(id)) {
+      lastSlot.set(id, slot);
+    }
+  }
+  layout = next;
+  render();
+}
+
+/** 配置を DOM に反映する。アクティブなセッションが変わったら、それに付いてくる表示も合わせる */
+function render(): void {
+  const previous = activeTabId;
+  activeTabId = layout.slots.get(layout.focused) ?? null;
+  const split = grid.cols * grid.rows > 1;
+  elements.terminalsContainer.classList.toggle("split", split);
+  const focusedPane = document.activeElement instanceof HTMLElement && document.activeElement.classList.contains("pane")
+    ? document.activeElement
+    : null;
+  renderPanes(split);
+
+  for (const tab of tabs) {
+    const slot = slotOfSession(tab.session.id);
+    const isActive = tab.session.id === activeTabId;
     tab.button.classList.toggle("active", isActive);
-    if (!isActive) {
+    tab.button.classList.toggle("in-pane", split && slot !== undefined && !isActive);
+    if (slot === undefined) {
+      tab.element.style.display = "none";
+      continue;
+    }
+    placeElement(tab.element, slot);
+    tab.element.style.display = "block";
+    fitLater(tab);
+  }
+
+  // 検索バー等はフォーカス中のペインの角に出す (styles.css が --pane-* を使う)
+  const rect = slotRect(layout.focused, grid);
+  const style = elements.terminalsContainer.style;
+  style.setProperty("--pane-left", `${rect.left}%`);
+  style.setProperty("--pane-top", `${rect.top}%`);
+  style.setProperty("--pane-width", `${rect.width}%`);
+  style.setProperty("--pane-right", `${100 - rect.left - rect.width}%`);
+  style.setProperty("--pane-bottom", `${100 - rect.top - rect.height}%`);
+
+  // 空ペインに置いていたフォーカスは、そのペインが消えた (縮小) か埋まった (背面のタブが
+  // 入った) 時に行き場を失う。そのままだと打鍵がどこにも届かないので、今のペインへ移す
+  if (focusedPane && (!focusedPane.isConnected || focusedPane !== panes.get(layout.focused) || activeTabId !== null)) {
+    focusActive();
+  }
+
+  if (activeTabId !== previous) {
+    syncSearchWithActiveTab();
+    syncAiWithActiveTab();
+    cancelCommandSuggest();
+    syncAgentChat();
+    syncTabSummaryWithActiveTab();
+  }
+}
+
+/** グリッドのスロットごとの枠を作り、状態をクラスで付ける */
+function renderPanes(split: boolean): void {
+  const wanted = new Set(slotsOf(grid));
+  for (const [slot, pane] of panes) {
+    if (!wanted.has(slot)) {
+      pane.remove();
+      panes.delete(slot);
+    }
+  }
+  for (const slot of wanted) {
+    const pane = panes.get(slot) ?? createPane(slot);
+    const empty = !layout.slots.has(slot);
+    placeElement(pane, slot);
+    pane.classList.toggle("empty", empty);
+    pane.classList.toggle("starting", startingSlots.has(slot));
+    pane.classList.toggle("focused", split && slot === layout.focused);
+    pane.classList.toggle("last-col", colOf(slot) === grid.cols - 1);
+    pane.classList.toggle("last-row", rowOf(slot) === grid.rows - 1);
+    pane.setAttribute("aria-hidden", String(!empty));
+  }
+}
+
+function createPane(slot: Slot): HTMLDivElement {
+  const pane = document.createElement("div");
+  pane.className = "pane";
+  pane.tabIndex = -1;
+  pane.setAttribute("role", "button");
+  pane.setAttribute("aria-label", "Start a terminal in this pane");
+  const hint = document.createElement("span");
+  hint.className = "pane-hint";
+  hint.textContent = "Click to start a terminal";
+  pane.appendChild(hint);
+  pane.addEventListener("click", (e) => {
+    // 起動に失敗した理由はコピーできるように、クリックしても起動し直さない
+    if (e.target instanceof Element && e.target.closest(".startup-error")) {
       return;
     }
-    activeTabId = tabId;
-    fitLater(tab, true);
+    startInPane(slot);
   });
-  syncSearchWithActiveTab();
-  syncAiWithActiveTab();
-  cancelCommandSuggest();
-  syncAgentChat();
-  syncTabSummaryWithActiveTab();
-  return true;
+  pane.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      startInPane(slot);
+    }
+  });
+  elements.terminalsContainer.appendChild(pane);
+  panes.set(slot, pane);
+  return pane;
+}
+
+/** 空のペインでターミナルを起動する */
+function startInPane(slot: Slot): void {
+  if (layout.slots.has(slot) || startingSlots.has(slot)) {
+    return;
+  }
+  setLayout({ slots: layout.slots, focused: slot });
+  void createTab(undefined, slot);
+}
+
+function placeElement(element: HTMLElement, slot: Slot): void {
+  const rect = slotRect(slot, grid);
+  element.style.left = `${rect.left}%`;
+  element.style.top = `${rect.top}%`;
+  element.style.width = `${rect.width}%`;
+  element.style.height = `${rect.height}%`;
+}
+
+/**
+ * フォーカス中のペインへキー入力を向ける。空のペインなら枠そのものにフォーカスを置く
+ * (前のターミナルの textarea にフォーカスが残ると、見えている枠と違うシェルへ打鍵が届く)。
+ */
+function focusActive(): void {
+  const tab = activeTab();
+  if (tab) {
+    // フォーカスは同期で移す。分割時は前のペインも見えたままなので、遅らせるとその間の
+    // 打鍵が前のシェルへ届く (render が display を戻した直後なので、ここで focus できる)
+    tab.session.terminal.focus();
+    fitLater(tab);
+    return;
+  }
+  panes.get(layout.focused)?.focus();
+}
+
+/** ペインがクリックされた時。ユーザーが選んだので最近使った順も動かす */
+function activateSession(tabId: number): void {
+  if (tabId === activeTabId) {
+    return;
+  }
+  const slot = slotOfSession(tabId);
+  if (slot === undefined) {
+    return;
+  }
+  setLayout({ slots: layout.slots, focused: slot });
+  touchMru(tabId);
+  // タッチでのスクロール等、xterm が textarea にフォーカスを移さない操作でも入力先を揃える
+  focusActive();
+}
+
+/** 隣のペインへフォーカスを移す (Cmd+Option+矢印 / Windows は Alt+矢印) */
+function movePaneFocus(direction: Direction): void {
+  const target = neighbor(layout.focused, grid, direction);
+  if (target === null) {
+    return;
+  }
+  setLayout({ slots: layout.slots, focused: target });
+  if (activeTabId !== null) {
+    touchMru(activeTabId);
+  }
+  focusActive();
+}
+
+/**
+ * 画面上の点 (CSS px) の下にあるペインをアクティブにする。ファイルのドロップ先を
+ * ドロップした位置のペインにするため (別のペインの ssh 先へ送らないように)。
+ */
+function activatePaneAt(x: number, y: number): void {
+  const rect = elements.terminalsContainer.getBoundingClientRect();
+  if (x < rect.left || y < rect.top || x >= rect.right || y >= rect.bottom) {
+    return;
+  }
+  const col = Math.min(grid.cols - 1, Math.floor(((x - rect.left) / rect.width) * grid.cols));
+  const row = Math.min(grid.rows - 1, Math.floor(((y - rect.top) / rect.height) * grid.rows));
+  const slot = slotAt(row, col);
+  if (slot === layout.focused) {
+    return;
+  }
+  setLayout({ slots: layout.slots, focused: slot });
+  if (activeTabId !== null) {
+    touchMru(activeTabId);
+  }
+  focusActive();
+}
+
+/**
+ * Settings で保存されたフォント・テーマ・ペインの分割を、再起動せずに反映する。
+ * appConfig は main.ts / chat と共有している同じオブジェクトなので、中身を書き換える。
+ */
+function applyDisplayConfig(display: DisplayConfig): void {
+  appConfig.font = display.font;
+  appConfig.theme = display.theme;
+  appConfig.panes = display.panes;
+  applyTerminalBackground(appConfig);
+  tabs.forEach((tab) => applyAppearance(tab.session, appConfig));
+  // 見えているターミナルの fit もここで済む。背面のタブは表示した時に render が fit する
+  relayout();
+}
+
+/**
+ * ターミナル領域の大きさから分割数を決め直す。変わったら配置を作り直し、変わらなければ
+ * 見えているターミナルを新しい大きさに合わせるだけ。
+ */
+function relayout(): void {
+  const { clientWidth: width, clientHeight: height } = elements.terminalsContainer;
+  // 隠れていて大きさが取れない間に 1 x 1 へ畳むと、背面に回したペインが戻らない
+  if (width === 0 || height === 0) {
+    return;
+  }
+  const next = gridFor(width, height, appConfig.panes.column_breakpoints, appConfig.panes.row_breakpoints);
+  if (next.cols === grid.cols && next.rows === grid.rows) {
+    tabs.forEach((tab) => {
+      if (slotOfSession(tab.session.id) !== undefined) {
+        fitLater(tab);
+      }
+    });
+    return;
+  }
+  grid = next;
+  const recent = mruOrder.filter((id) => tabs.some((tab) => tab.session.id === id));
+  const rest = tabs.map((tab) => tab.session.id).filter((id) => !recent.includes(id));
+  setLayout(fitLayout(layout, grid, [...recent, ...rest], lastSlot));
 }
 
 /** そのタブを最近使った順の先頭へ移す */
@@ -285,15 +625,12 @@ function touchMru(tabId: number): void {
  * まだ確定していない)。待っている間にシェルが終了してタブが閉じられることがあるので、
  * dispose 済みの Terminal には触らない。
  */
-function fitLater(tab: TerminalTab, focus = false): void {
+function fitLater(tab: TerminalTab): void {
   setTimeout(() => {
     if (!tabs.includes(tab)) {
       return;
     }
     fitSession(tab.session);
-    if (focus) {
-      tab.session.terminal.focus();
-    }
   }, 10);
 }
 
@@ -307,6 +644,7 @@ async function closeTab(tabId: number) {
 
   const tab = tabs[index];
   const wasActive = activeTabId === tabId;
+  const slot = slotOfSession(tabId);
   tab.element.remove();
   // 外した要素には mouseleave が来ないので、吹き出しはここで消す
   detachTabTooltip(tab.button);
@@ -319,21 +657,43 @@ async function closeTab(tabId: number) {
     mruOrder.splice(mruIndex, 1);
   }
 
-  // 裏のタブを閉じただけならアクティブは動かさない。切り替えてしまうと、
-  // 以降のキー入力が別のシェルに飛ぶ。
+  // 空いたペインは表示順で隣の背面のタブで埋める。裏のタブを閉じただけならアクティブは
+  // 動かさない。切り替えてしまうと、以降のキー入力が別のシェルに飛ぶ。
   //
   // 切り替えは close_terminal の往復を待つ前に済ませる。待っている間ウインドウが
   // 空になり、その隙にユーザーが選んだタブを、待機後の切り替えが上書きしてしまう。
+  if (slot !== undefined) {
+    const slots = new Map(layout.slots);
+    slots.delete(slot);
+    const shown = new Set(slots.values());
+    const next = adjacentCandidate(
+      tabs.map((t) => t.session.id),
+      index,
+      (id) => !shown.has(id),
+    );
+    let focused = layout.focused;
+    if (next !== undefined) {
+      slots.set(slot, next);
+    } else if (focused === slot) {
+      // 埋めるタブが無ければ、見えている別のペインへ移る (空のペインに打鍵が消えないように)
+      const visible = mruOrder.find((id) => shown.has(id));
+      for (const [s, id] of slots) {
+        if (id === visible) focused = s;
+      }
+    }
+    setLayout({ slots, focused });
+  }
+  // setLayout は外れたセッションの位置を覚えるので、その後で消す
+  lastSlot.delete(tabId);
+
   if (wasActive) {
-    if (tabs.length > 0) {
-      switchToTab(tabs[Math.min(index, tabs.length - 1)].session.id);
+    if (activeTabId !== null) {
+      touchMru(activeTabId);
     } else {
-      activeTabId = null;
       closeSearch();
       closeAi();
-      // 閉じたタブの要約がバーに残らないように
-      syncTabSummaryWithActiveTab();
     }
+    focusActive();
   }
 
   await closeSession(tab.session);
@@ -446,21 +806,50 @@ function cycleTabs(step: number): void {
     // 巡回中は順序を固定する。1 回ごとに並べ替えると Tab を押し続けても
     // 2 つのタブを往復するだけになり、3 つ前のタブへ届かない。
     const order = mruOrder.filter((id) => tabs.some((tab) => tab.session.id === id));
-    if (order.length < 2) {
+    if (!order.some((id) => id !== activeTabId)) {
       return;
     }
-    cycle = { order, index: 0 };
+    // 空のペインにフォーカスがある時は今のタブが無いので、最初の 1 回で先頭 (最後に使ったタブ) へ届くようにする
+    const current = activeTabId === null ? -1 : order.indexOf(activeTabId);
+    const index = current !== -1 ? current : step > 0 ? -1 : order.length;
+    cycle = { order, index, base: layout };
   }
 
   // 巡回中にシェルが終了してタブが閉じることがある。消えた id は飛ばす。
   const { order } = cycle;
   for (let i = 0; i < order.length; i++) {
     cycle.index = (cycle.index + step + order.length) % order.length;
-    if (showTab(order[cycle.index])) {
+    if (previewTab(order[cycle.index], cycle.base)) {
       return;
     }
   }
   cycle = null;
+}
+
+/**
+ * 巡回中のプレビュー。毎回、巡回を始めた時の配置から組み立てる。直前の配置から積み上げると、
+ * 別のペインに出ているタブを経由した時にフォーカスがそちらへ移り、次の背面タブがそのペインの
+ * 端末を追い出してしまう。
+ *
+ * @returns そのタブが存在して表示できたか
+ */
+function previewTab(tabId: number, base: Layout): boolean {
+  if (!tabs.some((tab) => tab.session.id === tabId)) {
+    return false;
+  }
+  const alive = (id: number) => tabs.some((tab) => tab.session.id === id);
+  // 巡回中にグリッドが縮んだり端末が閉じたりしても、今のグリッドと残っている端末だけで組む
+  const slots = new Map([...base.slots].filter(([slot, id]) => inGrid(slot, grid) && alive(id)));
+  let focused = clampToGrid(base.focused, grid);
+  const shownAt = [...slots].find(([, id]) => id === tabId)?.[0];
+  if (shownAt !== undefined) {
+    focused = shownAt;
+  } else {
+    slots.set(focused, tabId);
+  }
+  setLayout({ slots, focused }, true);
+  focusActive();
+  return true;
 }
 
 /** Ctrl が離れた時点で、表示中のタブを最近使った順の先頭へ確定する */
@@ -469,8 +858,10 @@ function commitCycle(): void {
     return;
   }
   cycle = null;
-  if (activeTabId !== null) {
-    touchMru(activeTabId);
+  // 閉じたタブの配置変更から確定した時、activeTabId はまだ閉じたタブを指している
+  const shown = activeTabId;
+  if (shown !== null && tabs.some((tab) => tab.session.id === shown)) {
+    touchMru(shown);
   }
 }
 
@@ -543,6 +934,13 @@ function copySelection(): boolean {
  */
 function handleWindowsKeydown(e: KeyboardEvent): void {
   if (e.target instanceof Element && e.target.closest("#agent-chat")) return;
+  // Alt+矢印でペイン間を移る (Windows Terminal と同じ)。分割していない時はシェルへ通す
+  const paneDirection = ARROW_DIRECTIONS[e.key];
+  if (paneDirection && e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && grid.cols * grid.rows > 1) {
+    consume(e);
+    movePaneFocus(paneDirection);
+    return;
+  }
   if (e.altKey || e.metaKey) {
     return;
   }
@@ -636,6 +1034,12 @@ function handleKeydown(e: KeyboardEvent) {
   if (!e.metaKey) {
     return;
   }
+  const paneDirection = ARROW_DIRECTIONS[e.key];
+  if (paneDirection && e.altKey && !e.shiftKey && !e.ctrlKey) {
+    e.preventDefault();
+    movePaneFocus(paneDirection);
+    return;
+  }
   const fontSize = activeTab()?.session.terminal.options.fontSize ?? appConfig.font.size;
 
   const bracketStep = bracketTabStep(e);
@@ -690,7 +1094,7 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
   initSearch(ui.terminalsContainer, () => activeTab()?.session);
   initAi(ui.terminalsContainer, config.ai_enabled, () => activeTab()?.session);
   initTabSummary(config.tab_summary, ui.tabContainer.closest("#tab-bar"), () => activeTabId);
-  void initRemoteDrop(ui.terminalsContainer, () => activeTab()?.session);
+  void initRemoteDrop(ui.terminalsContainer, () => activeTab()?.session, activatePaneAt);
   document.addEventListener("keydown", handleCycleKeydown, true);
   document.addEventListener("keyup", handleCycleKeyup, true);
   // ウインドウが背面へ回ると Ctrl の keyup が届かない (吹き出しは blur で隠れる)。
@@ -701,12 +1105,11 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
   } else {
     document.addEventListener("keydown", handleKeydown);
   }
-  window.addEventListener("resize", () => {
-    const tab = activeTab();
-    if (tab) {
-      fitLater(tab);
-    }
-  });
+  // 最初のタブより先にグリッドを決める (大きなウインドウでは最初から分割して出す)
+  relayout();
+  render();
+  // ウインドウの大きさだけでなく、要約バーの出し入れでも領域の高さは変わる
+  new ResizeObserver(relayout).observe(ui.terminalsContainer);
 
   // 起動済みのところへ届いた要求。表示の合図 (window-shown) より先に送られてくるので、
   // ここで同期的に createTab して pendingCreates を立てれば、空のタブは補充されない
@@ -716,6 +1119,19 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
     });
   } catch (e) {
     console.error("Failed to subscribe to the launch-requested event:", e);
+  }
+  try {
+    await getCurrentWebviewWindow().listen<DisplayConfig>("display-config-changed", ({ payload }) => {
+      applyDisplayConfig(payload);
+    });
+    // 起動時の get_config からこの購読までの間に保存されていたら、その通知は届いていない
+    const latest = await loadConfig();
+    const pick = (c: DisplayConfig): DisplayConfig => ({ font: c.font, theme: c.theme, panes: c.panes });
+    if (JSON.stringify(pick(latest)) !== JSON.stringify(pick(appConfig))) {
+      applyDisplayConfig(pick(latest));
+    }
+  } catch (e) {
+    console.error("Failed to subscribe to the display-config-changed event:", e);
   }
   // 起動時の引数や、購読より前に届いた要求。あればそれを最初のタブにする
   const launches = await invoke<LaunchInfo[]>("pending_launches").catch((e) => {
