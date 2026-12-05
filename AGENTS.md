@@ -202,8 +202,9 @@ works around this by calling the private `_destroyLinesCache` on every write.
 - Cmd+Option+arrows are always taken on macOS (xterm does not send Cmd keys). Alt+arrows on Windows are taken only
   while split, so a single pane still sends them to the shell
 - `tests/panes-harness.html` runs the real `tabs.ts` and xterm with mocked IPC (`pnpm exec vite --port 1430`, then
-  open `/tests/panes-harness.html`; `setArea(w, h)` resizes the area). On 2026-12-05 growing to 2 x 2 and back,
-  click / keyboard focus, background tabs, empty panes, Cmd+T and closing were checked there in Chrome.
+  open `/tests/panes-harness.html`; `setArea(w, h)` resizes the area, `applyDisplay(...)` sends what a Settings
+  save sends; the first load right after starting vite can come before its dependency optimisation, so reload once).
+  On 2026-12-05 growing to 2 x 2 and back, click / keyboard focus, background tabs, empty panes, Cmd+T and closing were checked there in Chrome.
   **Not yet verified on a real machine**
 
 ## Mouse integration ON / OFF (CYBERNEURA-DEV-1262)
