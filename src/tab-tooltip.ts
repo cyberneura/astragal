@@ -1,7 +1,7 @@
 import { placeTooltip } from "./tab-tooltip-position.ts";
 
 // The speech-bubble tooltip under a tab (CYBERNEURA-DEV-1467). It shows the tab's summary
-// (tab_summary.display: tooltip) or, without one, the full `-e` command.
+// (with either tab_summary.display) or, without one, the full `-e` command.
 //
 // Our own element rather than the `title` attribute: the native tooltip appears after a long,
 // fixed delay, cannot be styled, and is drawn at the pointer instead of under the tab.

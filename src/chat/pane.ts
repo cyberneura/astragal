@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { applyChatWidth, attachChatResizer, initialChatWidth, storedChatWidth } from "./resizer";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { AppConfig, Session } from "../terminal";
@@ -76,6 +77,7 @@ let queueRendered: Conversation | undefined;
 const queueRows = new Map<number, { node: HTMLElement; index: HTMLElement; text: HTMLTextAreaElement; merge: HTMLButtonElement }>();
 let visible = false;
 let resizing = false;
+let resizer: HTMLElement;
 let generation = 0;
 let nextId = 0;
 let rendered: Conversation | undefined;
@@ -138,6 +140,7 @@ export async function initAgentChat(appConfig: AppConfig, getSession: () => Sess
   toggle.title = "Open agent chat";
   toggle.hidden = false;
   toggle.addEventListener("click", () => { void setVisible(!visible); });
+  resizer = attachChatResizer(document.getElementById("workspace")!, pane);
   const header = el("header", "chat-header");
   const title = el("div", "chat-heading");
   title.setAttribute("data-tauri-drag-region", "");
@@ -269,9 +272,16 @@ async function setVisible(open: boolean): Promise<void> {
   if (resizing) return;
   resizing = true;
   try {
-    await invoke("set_chat_open", { open });
-    visible = open; pane.hidden = !open;
-    document.getElementById("workspace")!.classList.toggle("chat-open", open);
+    // 開く時は保存した幅 (初回はターミナルの半分) だけウインドウを広げる。閉じる時は Rust が
+    // 開いた時に広げた分だけ戻すので、幅は使われない
+    const workspace = document.getElementById("workspace")!;
+    const width = open
+      ? initialChatWidth(storedChatWidth(), document.getElementById("terminal-pane")!.getBoundingClientRect().width)
+      : 0;
+    if (open) applyChatWidth(workspace, width);
+    await invoke("set_chat_open", { open, width });
+    visible = open; pane.hidden = !open; resizer.hidden = !open;
+    workspace.classList.toggle("chat-open", open);
     toggle.setAttribute("aria-expanded", String(open));
     toggle.title = open ? "Close agent chat" : "Open agent chat";
     if (open) { syncAgentChat(); input.focus(); }

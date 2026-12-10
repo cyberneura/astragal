@@ -44,6 +44,11 @@ struct AppState {
     sessions: Mutex<Vec<Option<PtySession>>>,
     next_tab_id: Mutex<u32>,
     config: config::LoadedConfig,
+    /// フォント・テーマ・ペインの分割の今の値。Settings で保存すると再起動せずに差し替わる
+    /// (`config` は起動時のまま。それ以外の設定は再起動で反映する)
+    display: Mutex<config::DisplayConfig>,
+    /// 起動時にファイルに書かれていた config_override_command (変えたら再起動が要る)
+    startup_override_command: Option<String>,
     /// 起動後に判明した警告 (ホットキーの登録失敗など)。設定の警告と一緒に
     /// ターミナルへ表示する。
     warnings: Mutex<Vec<String>>,
@@ -135,6 +140,7 @@ struct FrontendConfig {
     /// ↓ キーのコマンド提案。provider と API キーは webview に渡さない
     command_suggest: FrontendCommandSuggest,
     agent_chat: config::AgentChatConfig,
+    panes: config::PanesConfig,
     home_directory: String,
 }
 
@@ -162,15 +168,23 @@ fn get_config(app: AppHandle) -> FrontendConfig {
         warnings.extend(runtime.iter().cloned());
     }
 
+    // 開き直したウインドウ (Settings で保存した後の再読み込み等) も今の値で始める
+    let display = state
+        .display
+        .lock()
+        .map(|display| display.clone())
+        .unwrap_or_else(|_| config::DisplayConfig::from_config(&loaded.config));
+
     FrontendConfig {
-        font: loaded.config.font.clone(),
+        font: display.font,
         terminal: loaded.config.terminal.clone(),
-        theme: loaded.config.theme.clone(),
+        theme: display.theme,
         shell_name: shell_label(&shell),
         config_path: loaded.path.display().to_string(),
         warning: (!warnings.is_empty()).then(|| warnings.join("\n")),
         ai_enabled: loaded.config.ai.enabled,
         agent_chat: loaded.config.agent_chat.clone(),
+        panes: display.panes,
         home_directory: dirs::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         command_suggest: FrontendCommandSuggest {
             enabled: loaded.config.command_suggest.enabled,
@@ -1345,7 +1359,37 @@ fn settings_save(
 ) -> Result<settings::SaveOutcome, settings::SaveError> {
     require_settings_window(&window)?;
     let state = window.state::<AppState>();
-    settings::save(&state.config.path, &request, &state.config.override_keys)
+    let outcome = settings::save(&state.config.path, &request, &state.config.override_keys)?;
+    Ok(apply_saved(window.app_handle(), outcome))
+}
+
+/// 保存の後始末。再起動せずに反映できる分を反映し、残りに再起動が要るかを返す
+fn apply_saved(app: &AppHandle, mut outcome: settings::SaveOutcome) -> settings::SaveOutcome {
+    apply_display(app, &outcome.config);
+    let state = app.state::<AppState>();
+    outcome.restart_needed = outcome.override_command != state.startup_override_command
+        || settings::needs_restart(&outcome.config, &state.config.config, &state.config.override_segments);
+    outcome
+}
+
+/// 保存した設定のうち、再起動せずに反映するもの (フォント・テーマ・ペイン) を差し替え、
+/// main と small に送る
+fn apply_display(app: &AppHandle, saved: &config::Config) {
+    let state = app.state::<AppState>();
+    let Ok(mut display) = state.display.lock() else {
+        return;
+    };
+    let next = settings::live_display(saved, &display, &state.config.override_segments);
+    if next == *display {
+        return;
+    }
+    *display = next.clone();
+    drop(display);
+    for label in ["main", "small"] {
+        if let Err(e) = app.emit_to(label, "display-config-changed", &next) {
+            eprintln!("astragal: could not send the new display settings to {label}: {e}");
+        }
+    }
 }
 
 /// テキスト編集を開いた時だけ呼ぶ (ファイルに直接書いた API キーもそのまま見える)
@@ -1361,7 +1405,8 @@ fn settings_save_text(
     text: String,
 ) -> Result<settings::SaveOutcome, settings::SaveError> {
     require_settings_window(&window)?;
-    settings::save_text(&window.state::<AppState>().config.path, &text)
+    let outcome = settings::save_text(&window.state::<AppState>().config.path, &text)?;
+    Ok(apply_saved(window.app_handle(), outcome))
 }
 
 /// config_override_command を試しに実行する。返すのは上書きするキーの数だけ。
@@ -2090,6 +2135,8 @@ pub fn run() {
             sessions: Mutex::new(Vec::new()),
             next_tab_id: Mutex::new(0),
             config: loaded_config.clone(),
+            display: Mutex::new(config::DisplayConfig::from_config(&loaded_config.config)),
+            startup_override_command: settings::file_override_command(&loaded_config.path),
             warnings: Mutex::new(Vec::new()),
             tray_anchor: Mutex::new(None),
             blur_hidden_at: Mutex::new(None),

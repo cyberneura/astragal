@@ -30,6 +30,8 @@ export interface AppConfig {
   tab_summary: TabSummaryConfig;
   command_suggest: CommandSuggestConfig;
   agent_chat: AgentChatConfig;
+  /** ターミナル領域をペインに分割する境目 (pane-layout.ts の gridFor) */
+  panes: { column_breakpoints: number[]; row_breakpoints: number[] };
   home_directory: string;
 }
 
@@ -350,6 +352,20 @@ export async function closeSession(session: Session): Promise<void> {
   session.mouse.dispose();
   session.terminal.dispose();
   await invoke("close_terminal", { tabId: session.id }).catch(console.error);
+}
+
+/** 再起動せずに反映する設定 (Rust の DisplayConfig)。Settings で保存すると届く */
+export type DisplayConfig = Pick<AppConfig, "font" | "theme" | "panes">;
+
+/**
+ * 開いているターミナルにフォントとテーマを当て直す。フォントの大きさはタブごとの拡大縮小
+ * (Cmd+= / Cmd+-) も設定の値に戻る。大きさが変わるので、呼んだ側で fit すること。
+ */
+export function applyAppearance(session: Session, config: AppConfig): void {
+  const { options } = session.terminal;
+  options.fontFamily = config.font.family;
+  options.fontSize = config.font.size;
+  options.theme = { ...DEFAULT_THEME, ...config.theme } as ITheme;
 }
 
 /** 表示サイズに合わせる。行数・桁数が変われば onResize 経由で pty も追従する */

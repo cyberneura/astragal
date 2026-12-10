@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <title>Panes harness</title>
+    <style>
+      /* 領域の大きさを window.setArea で変えて、ブレークポイントを跨がせる */
+      html, body { overflow: auto; }
+      #app { width: 900px; height: 580px; outline: 1px dashed #555; }
+    </style>
+  </head>
+  <body>
+    <main id="app">
+      <div id="workspace">
+        <div id="terminal-pane">
+          <header id="tab-bar">
+            <div id="tabs" role="tablist"></div>
+            <div id="drag-space"></div>
+            <button id="new-tab" type="button" aria-label="New tab">+</button>
+          </header>
+          <section id="terminals" aria-label="Terminal sessions"></section>
+        </div>
+        <aside id="agent-chat" hidden></aside>
+      </div>
+    </main>
+    <script type="module" src="./panes-harness.ts"></script>
+  </body>
+</html>
