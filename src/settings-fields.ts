@@ -152,6 +152,95 @@ export function getPath(root: unknown, path: string): unknown {
   return node;
 }
 
+/**
+ * The draft and the keys `config_override_command` overrides. The window does not see the
+ * overridden values, so a condition on an overridden key counts as met (never grey out a
+ * field that may be in use).
+ */
+export interface UsageContext {
+  root: unknown;
+  overridden: readonly string[];
+}
+
+/** When a field is read. Fields without a condition always are. */
+export type UsedWhen = (context: UsageContext) => boolean;
+
+export function isInUse(usedWhen: UsedWhen | undefined, context: UsageContext): boolean {
+  return !usedWhen || usedWhen(context);
+}
+
+function valueIs(context: UsageContext, path: string, test: (value: unknown) => boolean): boolean {
+  return isOverridden(path, context.overridden) || test(getPath(context.root, path));
+}
+
+/** A feature is on (`<prefix>.enabled`) and uses one of these providers (`<prefix>.provider`). */
+function featureUses(context: UsageContext, prefix: string, providers: readonly string[]): boolean {
+  return (
+    valueIs(context, `${prefix}.enabled`, (value) => value === true) &&
+    valueIs(context, `${prefix}.provider`, (value) => typeof value === "string" && providers.includes(value))
+  );
+}
+
+/** Ask AI is on and uses one of these providers. */
+export function askAiUses(providers: readonly string[]): UsedWhen {
+  return (context) => featureUses(context, "ai", providers);
+}
+
+/** The tools of Available AI Tools (keys of `ai_tools`). */
+export type ToolId = "claude_code" | "codex" | "fm" | "anthropic" | "openai";
+
+/**
+ * Whether a CLI tool was found (`settings_detect_tools`). `interactive`: only an interactive
+ * login shell finds it, so only agent chat (started through one) can use it. `unknown`: the
+ * lookup did not finish, which greys out nothing.
+ */
+export interface ToolStatus {
+  state: "found" | "interactive" | "missing" | "unknown";
+  message: string;
+}
+
+/** The tool is turned on in Available AI Tools. */
+export function toolOn(tool: ToolId): UsedWhen {
+  return (context) => valueIs(context, `ai_tools.${tool}.enabled`, (value) => value === true);
+}
+
+/** The tool a provider value of a feature uses (`agent_chat.provider` says `claude`). */
+export function providerTool(provider: string): ToolId | undefined {
+  switch (provider) {
+    case "claude":
+    case "claude-code":
+      return "claude_code";
+    case "codex":
+    case "fm":
+    case "anthropic":
+    case "openai":
+      return provider;
+    default:
+      return undefined;
+  }
+}
+
+export type Availability = { ok: true } | { ok: false; reason: string };
+
+/**
+ * Whether a feature can use the tool: it is turned on, and a CLI tool was not reported missing.
+ * `forAgentChat`: agent chat starts the CLI through an interactive shell, so `interactive` is
+ * enough for it. A missing API key is not checked here: the window cannot see the environment.
+ */
+export function toolAvailability(
+  tool: ToolId,
+  context: UsageContext,
+  status: ToolStatus | undefined,
+  forAgentChat = false,
+): Availability {
+  if (!toolOn(tool)(context)) return { ok: false, reason: "turned off in Available AI Tools" };
+  if (status?.state === "missing") return { ok: false, reason: "not installed" };
+  if (status?.state === "interactive" && !forAgentChat) {
+    return { ok: false, reason: "found only by an interactive shell" };
+  }
+  return { ok: true };
+}
+
 export function setPath(root: Record<string, unknown>, path: string, value: unknown): void {
   const parts = path.split(".");
   let node = root;
@@ -167,8 +256,13 @@ export function setPath(root: Record<string, unknown>, path: string, value: unkn
 
 /** The YAML to put in 1Password for one secret, ready to paste into a note or field. */
 export function overrideYamlSnippet(path: string): string {
-  const [section, key] = path.split(".");
-  return `${section}:\n  ${key}: "<paste the API key here>"\n`;
+  const parts = path.split(".");
+  return parts
+    .map((part, depth) => {
+      const indent = "  ".repeat(depth);
+      return depth === parts.length - 1 ? `${indent}${part}: "<paste the API key here>"\n` : `${indent}${part}:\n`;
+    })
+    .join("");
 }
 
 export const OP_READ_EXAMPLE = 'op read "op://<vault>/<item>/<field>"';
