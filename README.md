@@ -27,8 +27,8 @@ Website: https://www.cyberneura.com/app/astragal
   as vim or less is showing; the scrollback is still there once you leave it
 - Inline images: `imgcat` (iTerm2's inline image protocol) and SIXEL output are drawn in
   the terminal. See [Inline images](#inline-images)
-- Mouse integration toggle: the mouse button between `+` and the chat button in the tab
-  bar (also View > Mouse Integration on macOS, and the menu bar icon's right-click menu)
+- Mouse integration toggle: the mouse button next to `+` in the tab bar of the main
+  window and the popover (also View > Mouse Integration on macOS, and the menu bar icon's right-click menu)
   turns mouse reporting on and off. When it is off, programs such as vim or tmux no longer
   receive clicks and drags, so dragging selects text for copying, and the scroll wheel
   (a two-finger swipe) is no longer sent to them, neither as mouse reports nor as Up / Down

@@ -273,7 +273,7 @@ and dragging selects a range. Design premises:
   if `startSession` ever sets this option, make ON restore that value instead. Option+drag (column selection) is unaffected
 - There is one state for the whole app, held in memory by Rust (ON after restart). The button, the tray and the View menu
   all go through `mouse_integration::set`, which keeps the check marks in sync and emits `mouse-integration-changed`
-  to all windows. small has no button but follows the state
+  to all windows. main and small both have the tab bar button
 - The ids of the tray and View items are separate (the menu event handler receives events from both, so
   with the same id a single click would toggle twice). The menus have no accelerators
 - `pnpm test:mouse` is a unit test with a fake CoreMouseService and fake elements (the wheel guard: where and how it

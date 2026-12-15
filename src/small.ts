@@ -65,7 +65,7 @@ window.addEventListener("load", async () => {
       },
       config,
     );
-    initMouseIntegration(null).catch(console.error);
+    initMouseIntegration(document.getElementById("mouse-toggle") as HTMLButtonElement).catch(console.error);
   } catch (e) {
     showStartupError(terminalsContainer, e);
   }
