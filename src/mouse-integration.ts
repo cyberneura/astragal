@@ -78,13 +78,14 @@ const MOUSE_ICON =
   '<path class="mouse-off-slash" d="M2 14L14 2"/></svg>';
 
 /**
- * 状態を Rust から読み、変更の通知を購読する。ボタンがあれば (main のタブバー) 切り替えに使う。
- * 吹き出し (small) はボタンを持たないが、状態は同じものに従う
+ * 状態を Rust から読み、変更の通知を購読する。ボタン (main と small のタブバー) は切り替えに使う
  */
 export async function initMouseIntegration(toggle: HTMLButtonElement | null): Promise<void> {
   button = toggle;
   if (button) {
     button.innerHTML = MOUSE_ICON;
+    // 押しても端末の入力欄からフォーカスを奪わない。奪うと、端末をクリックし直すまでキーがシェルへ届かない
+    button.addEventListener("mousedown", (e) => e.preventDefault());
     button.addEventListener("click", () => {
       invoke("set_mouse_integration", { enabled: !enabled }).catch(console.error);
     });
