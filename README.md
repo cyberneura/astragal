@@ -372,18 +372,20 @@ when it is larger than the breakpoints in `panes`. Each value a width goes past 
 column, and each value a height goes past adds a row, so three values each give up to
 4 x 4 panes.
 
-- The tab bar still lists every terminal. A tab shown in another pane is underlined;
-  the focused pane's tab is highlighted, and the focused pane has a blue frame
-- When the window grows, new panes take the background tabs (a tab goes back to the
-  pane it was pushed out of, the rest most recently used first). A pane with nothing to
-  show stays empty: click it, or move to it and press Enter, to start a shell there
-- When the window shrinks, terminals in panes that no longer fit become background
-  tabs; nothing is closed. The terminal you are typing in stays on screen
-- Clicking a tab that is shown in a pane moves to that pane. Clicking a background tab
-  (or Cmd+1 … 9, Ctrl+Tab) shows it in the focused pane, and the terminal that was
-  there becomes a background tab
-- Cmd+T opens the new tab in an empty pane if there is one, otherwise in the focused pane
-- Closing a terminal fills its pane with the next background tab in tab bar order
+- When split, the tab bar shows groups. Each group holds up to one tab per pane.
+  Click a tab to show its group and focus that terminal. The visible group is outlined,
+  and the focused tab and pane are highlighted
+- A group's tabs fill the grid from left to right, starting at the top row.
+  Unused panes stay empty, even when other groups contain tabs
+- Drag a tab before or after another tab to reorder it or move it to another group.
+  If a group exceeds the pane count, its last tab starts a group immediately to its right.
+  Tabs can also be reordered when the window shows a single pane
+- When the number of panes changes, Astragal regroups the tabs in tab bar order and
+  keeps the focused terminal visible
+- Cmd+T appends a tab to the visible group if it has room, or starts a new group
+  at the right end of the tab bar. Clicking an empty pane also opens a tab in that group
+- Closing a tab shifts the remaining tabs in its group toward the top left.
+  Closing the last tab in the visible group switches to a neighboring group
 - Cmd+Option+arrow keys (Alt+arrow keys on Windows) move between panes
 - The search bar, Ask AI and dropped files work on the focused pane. While dragging
   files, the pane under the pointer becomes the focused one

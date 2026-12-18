@@ -210,9 +210,12 @@ works around this by calling the private `_destroyLinesCache` on every write.
 - **Session elements are never reparented.** Every `.terminal-container` stays a direct child of `#terminals` and is
   moved with `left / top / width / height` in % (`placeElement`). Moving an xterm element drops the textarea's focus
   (and an IME composition in progress). Background tabs are `display: none`, as before
-- A slot is `row * 4 + col`, independent of the grid size, so a terminal keeps its slot when columns or rows are
-  added. `fitLayout` decides the new arrangement on a grid change: the focused session is moved into the grid rather
-  than evicted, empty slots take the session that last sat there (`lastSlot`), then MRU order
+- A slot is `row * 4 + col`, independent of the grid size. The selected tab group supplies the sessions in
+  row order, from top left. Each group holds up to the pane count. Empty panes never draw sessions from
+  other groups. When the pane count changes, tabs are regrouped in tab bar order and the focused tab
+  stays selected. A grid shape change with the same capacity keeps the groups
+- Tab dragging uses pointer events so native file drops can keep going through Tauri. The drag updates the
+  order on release. Session elements stay in place in the DOM throughout
 - `activeTabId` is the session in the focused slot, and is null when the focused pane is empty. Everything that
   followed "the active tab" (search, Ask AI, Down suggestions, chat, tab summary, scp drop) follows the focused pane
   through `render`, which runs the sync functions only when the active session changes (a resize must not cancel a
@@ -226,7 +229,7 @@ works around this by calling the private `_destroyLinesCache` on every write.
   `draggingLocation` in points unscaled (tauri-runtime-wry only wraps it), so only Windows (WebView2 client pixels)
   is divided by `devicePixelRatio`. Recheck this when upgrading wry
 - The grid is recomputed by a `ResizeObserver` on `#terminals` (window size and the summary bar). A 0 size (hidden) is
-  ignored, otherwise hiding would fold the grid and push panes into the background
+  ignored, otherwise hiding would regroup all the tabs
 - Cmd+Option+arrows are always taken on macOS (xterm does not send Cmd keys). Alt+arrows on Windows are taken only
   while split, so a single pane still sends them to the shell
 - `tests/panes-harness.html` runs the real `tabs.ts` and xterm with mocked IPC (`pnpm exec vite --port 1430`, then
