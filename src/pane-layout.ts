@@ -61,10 +61,6 @@ export function slotsOf(grid: Grid): Slot[] {
   return slots;
 }
 
-export function inGrid(slot: Slot, grid: Grid): boolean {
-  return rowOf(slot) < grid.rows && colOf(slot) < grid.cols;
-}
-
 /** グリッドの外のスロットを、行と列をそれぞれ端に寄せた位置へ移す */
 export function clampToGrid(slot: Slot, grid: Grid): Slot {
   return slotAt(Math.min(rowOf(slot), grid.rows - 1), Math.min(colOf(slot), grid.cols - 1));
@@ -80,95 +76,50 @@ export function neighbor(slot: Slot, grid: Grid, direction: Direction): Slot | n
   return slotAt(row, col);
 }
 
-/**
- * グリッドが変わった時の配置を作る。
- *
- * - グリッドに残るスロットのセッションはその場に残す
- * - フォーカス中のセッションのスロットが消える時は、端へ寄せた位置へ移す
- *   (そこにいたセッションの方を背面へ回す)。作業中の端末が見えなくならないように
- * - 空いたスロットは、ペインに出ていないセッションで埋める。以前そのスロットにいた
- *   ものを優先し (縮めて戻した時に元の位置へ戻るように)、残りは `order` の順で選ぶ。
- *   足りなければ空のまま残す
- *
- * @param order 全セッションの id を、埋める時に優先する順に並べたもの (最近使った順)
- * @param lastSlot セッションが最後にいたスロット
- */
-export function fitLayout(
-  layout: Layout,
-  grid: Grid,
+/** ペイン数が変わった時、タブの表示順でグループを作り直す */
+export function groupTabs<T>(tabs: readonly T[], capacity: number): T[][] {
+  const groups: T[][] = [];
+  for (let index = 0; index < tabs.length; index += capacity) {
+    groups.push(tabs.slice(index, index + capacity));
+  }
+  return groups;
+}
+
+/** ドロップ位置へ挿入し、収まりきらないタブは直後のグループへ移す */
+export function moveTab<T>(groups: T[][], tab: T, target: T, before: boolean, capacity: number): void {
+  const source = groups.find((group) => group.includes(tab));
+  const destination = groups.find((group) => group.includes(target));
+  if (!source || !destination || tab === target) {
+    return;
+  }
+
+  source.splice(source.indexOf(tab), 1);
+  destination.splice(destination.indexOf(target) + (before ? 0 : 1), 0, tab);
+  if (source.length === 0) {
+    groups.splice(groups.indexOf(source), 1);
+  }
+  if (destination.length > capacity) {
+    groups.splice(groups.indexOf(destination) + 1, 0, destination.splice(capacity));
+  }
+}
+
+/** 選んだグループだけを、左上から順にグリッドに置く */
+export function layoutForGroup(
   order: readonly number[],
-  lastSlot: ReadonlyMap<number, Slot>,
+  grid: Grid,
+  focusedTab: number | null,
+  fallback: Slot = slotAt(0, 0),
 ): Layout {
-  const focusedSession = layout.slots.get(layout.focused);
-  const focused = clampToGrid(layout.focused, grid);
+  const cells = slotsOf(grid);
   const slots = new Map<Slot, number>();
-  for (const [slot, id] of layout.slots) {
-    if (inGrid(slot, grid)) {
-      slots.set(slot, id);
+  let focused = clampToGrid(fallback, grid);
+  order.forEach((id, index) => {
+    slots.set(cells[index], id);
+    if (id === focusedTab) {
+      focused = cells[index];
     }
-  }
-  if (focusedSession !== undefined && !inGrid(layout.focused, grid)) {
-    slots.set(focused, focusedSession);
-  }
-
-  const placed = new Set(slots.values());
-  const empty = slotsOf(grid).filter((slot) => !slots.has(slot));
-  const place = (slot: Slot, id: number) => {
-    slots.set(slot, id);
-    placed.add(id);
-  };
-  for (const slot of empty) {
-    const returning = order.find((id) => !placed.has(id) && lastSlot.get(id) === slot);
-    if (returning !== undefined) {
-      place(slot, returning);
-    }
-  }
-  for (const slot of empty) {
-    if (slots.has(slot)) {
-      continue;
-    }
-    const next = order.find((id) => !placed.has(id));
-    if (next === undefined) {
-      break;
-    }
-    place(slot, next);
-  }
+  });
   return { slots, focused };
-}
-
-/**
- * タブを閉じた後に、そのスロットへ出すセッション。表示順で閉じたタブの位置にあったもの
- * (無ければその左) から外側へ探す。1 ペインでは従来の「閉じたら隣のタブ」と同じになる。
- *
- * @param rest 閉じたタブを除いた、表示順のセッション id
- * @param index 閉じたタブがあった位置
- * @param available ペインに出ていない (選んでよい) セッションか
- */
-export function adjacentCandidate(
-  rest: readonly number[],
-  index: number,
-  available: (id: number) => boolean,
-): number | undefined {
-  const start = Math.min(index, rest.length - 1);
-  for (let i = start; i < rest.length; i++) {
-    if (available(rest[i])) return rest[i];
-  }
-  for (let i = start - 1; i >= 0; i--) {
-    if (available(rest[i])) return rest[i];
-  }
-  return undefined;
-}
-
-/**
- * 新しいタブ (Cmd+T、`astragal -e`) を出すスロット。フォーカス中のスロットが空ならそこ、
- * 他に空いたペインがあれば読み順で最初のもの、無ければフォーカス中のスロット
- * (そこにいたセッションは背面へ回る)。
- */
-export function slotForNewTab(layout: Layout, grid: Grid): Slot {
-  if (!layout.slots.has(layout.focused)) {
-    return layout.focused;
-  }
-  return slotsOf(grid).find((slot) => !layout.slots.has(slot)) ?? layout.focused;
 }
 
 /** スロットの位置と大きさ (表示領域に対する %) */
