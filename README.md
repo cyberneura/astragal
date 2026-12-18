@@ -395,7 +395,13 @@ column, and each value a height goes past adds a row, so three values each give 
 Settings… in the menu bar icon's right-click menu (Astragal > Settings…, Cmd+, on macOS)
 edits the same file with a form: one line of help per option, a Default button to go back
 to the default value, and errors shown next to the field (nothing is saved while a field
-is invalid). Hotkeys are recorded by clicking the field and pressing the keys.
+is invalid). A hotkey is set in one of two ways: turn on the modifier buttons and choose
+the key from the list (letters, digits, F1–F20, arrows, symbols, numpad), or click Record
+and press the whole combination. The list reaches keys the window never sees when
+pressed, such as F-keys that macOS turns into brightness or volume keys, or a
+combination another app already holds. A value written by hand that the buttons cannot
+show as it is (`CmdOrCtrl`, which means a different key on each platform, or a value
+global-hotkey cannot read) is shown as written and kept until you change it.
 
 - **Font, theme and panes apply as soon as you save**, to the open terminals in both
   windows. Everything else applies the next time Astragal starts: when a save includes

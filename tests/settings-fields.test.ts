@@ -2,7 +2,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  buildShortcut,
+  canonicalKey,
   formatMap,
+  KEY_GROUPS,
   askAiUses,
   getPath,
   isInUse,
@@ -13,6 +16,7 @@ import {
   providerTool,
   parseLines,
   parseMap,
+  parseShortcut,
   recordShortcut,
   setPath,
   toolAvailability,
@@ -60,6 +64,137 @@ test("Escape cancels and Backspace clears when no modifier is held", () => {
 test("a plain key needs a modifier, but a function key does not", () => {
   assert.equal(recordShortcut(key({})).kind, "error");
   assert.deepEqual(recordShortcut(key({ key: "F5", code: "F5" })), { kind: "shortcut", value: "F5" });
+});
+
+test("the recorder refuses a key the picker does not offer", () => {
+  // Arrange: the JIS yen key has no global-hotkey name
+  const yen = key({ key: "¥", code: "IntlYen", ctrlKey: true });
+
+  // Act
+  const result = recordShortcut(yen);
+
+  // Assert
+  assert.equal(result.kind, "error");
+});
+
+test("the recorder still takes keys global-hotkey parses but the list leaves out", () => {
+  assert.deepEqual(recordShortcut(key({ key: "PrintScreen", code: "PrintScreen", ctrlKey: true })), {
+    kind: "shortcut",
+    value: "Control+PrintScreen",
+  });
+  assert.deepEqual(recordShortcut(key({ key: "F24", code: "F24" })), { kind: "shortcut", value: "F24" });
+});
+
+test("the list leaves out Numpad = and Numpad Enter, which global-hotkey registers as E and Enter on Windows", () => {
+  const names = KEY_GROUPS.flatMap((group) => group.keys.map((k) => k.name));
+  assert.ok(!names.includes("NumpadEqual"));
+  assert.ok(!names.includes("NumpadEnter"));
+  // macOS keyboards have it, so Record still takes it
+  assert.equal(recordShortcut(key({ key: "=", code: "NumpadEqual", ctrlKey: true })).kind, "shortcut");
+});
+
+test("the picker offers F1-F20 but not F21-F24", () => {
+  // Arrange
+  const names = KEY_GROUPS.flatMap((group) => group.keys.map((k) => k.name));
+
+  // Act / Assert
+  assert.ok(names.includes("F1"));
+  assert.ok(names.includes("F20"));
+  assert.ok(!names.includes("F21"));
+});
+
+test("a config value splits into toggles and key", () => {
+  // Arrange / Act
+  const parts = parseShortcut("Command+Shift+Option+Control+A");
+
+  // Assert: the order follows the toggles, not the file
+  assert.deepEqual(parts, { modifiers: ["Control", "Option", "Shift", "Command"], key: "A" });
+});
+
+test("other spellings in the file are read as the same keys and modifiers", () => {
+  assert.deepEqual(parseShortcut("ctrl+alt+super+KeyQ"), {
+    modifiers: ["Control", "Option", "Command"],
+    key: "Q",
+  });
+  assert.deepEqual(parseShortcut("Cmd+Digit1"), { modifiers: ["Command"], key: "1" });
+  assert.deepEqual(parseShortcut("Shift+up"), { modifiers: ["Shift"], key: "ArrowUp" });
+  assert.deepEqual(parseShortcut("Control+,"), { modifiers: ["Control"], key: "Comma" });
+  assert.deepEqual(parseShortcut("f5"), { modifiers: [], key: "F5" });
+  assert.deepEqual(parseShortcut("Alt+Num7"), { modifiers: ["Option"], key: "Numpad7" });
+});
+
+test("CmdOrCtrl is shown as written, since it means a different key on each platform", () => {
+  assert.deepEqual(parseShortcut("CmdOrCtrl+K"), { modifiers: [], key: "", raw: "CmdOrCtrl+K" });
+});
+
+test("a value global-hotkey would refuse or read differently is shown as written", () => {
+  // Arrange: each one used to be shown as a different, valid-looking hotkey
+  const values = ["Control+A+B", "Control+A+", "Control++A", "Control+A+Shift", "Hyper+A", "Control", "+", "Control+IntlYen"];
+
+  // Act
+  const parsed = values.map((value) => parseShortcut(value));
+
+  // Assert
+  assert.deepEqual(
+    parsed.map((parts) => parts.raw),
+    values,
+  );
+  assert.ok(parsed.every((parts) => parts.modifiers.length === 0 && parts.key === ""));
+});
+
+test("only whitespace both JS and Rust trim is trimmed", () => {
+  // Rust trims U+0085 and keeps U+FEFF; JS does the opposite. Either way the value is shown as written
+  assert.equal(parseShortcut("Shift+Ctrl\u0085+A").raw, "Shift+Ctrl\u0085+A");
+  assert.equal(parseShortcut("\uFEFFControl+A").raw, "\uFEFFControl+A");
+  assert.deepEqual(parseShortcut("  ctrl +  alt + a  "), { modifiers: ["Control", "Option"], key: "A" });
+});
+
+test("an empty value has no toggles and no key", () => {
+  assert.deepEqual(parseShortcut(""), { modifiers: [], key: "" });
+  assert.deepEqual(parseShortcut("  "), { modifiers: [], key: "" });
+});
+
+test("older names global-hotkey accepts are read as the same keys", () => {
+  assert.deepEqual(parseShortcut("Alt+VolumeDown"), { modifiers: ["Option"], key: "AudioVolumeDown" });
+  assert.deepEqual(parseShortcut("Alt+PauseBreak"), { modifiers: ["Option"], key: "Pause" });
+  assert.deepEqual(recordShortcut(key({ key: "Unidentified", code: "MediaTrackPrev", ctrlKey: true })), {
+    kind: "shortcut",
+    value: "Control+MediaTrackPrevious",
+  });
+});
+
+test("a key the picker does not offer is kept as written", () => {
+  assert.equal(canonicalKey("MediaPlayPause"), "MediaPlayPause");
+});
+
+test("toggles and key join back in the config file's order", () => {
+  assert.deepEqual(buildShortcut(["Command", "Control"], "A"), { ok: true, value: "Control+Command+A" });
+});
+
+test("a function key alone is allowed, other keys need a modifier", () => {
+  assert.deepEqual(buildShortcut([], "F13"), { ok: true, value: "F13" });
+  assert.equal(buildShortcut([], "A").ok, false);
+});
+
+test("modifiers without a key are an error, nothing at all disables", () => {
+  assert.deepEqual(buildShortcut(["Shift"], ""), { ok: false, message: "Choose a key." });
+  assert.deepEqual(buildShortcut([], ""), { ok: true, value: "" });
+});
+
+test("every value the picker can make round-trips through parseShortcut", () => {
+  for (const group of KEY_GROUPS) {
+    for (const { name } of group.keys) {
+      // Arrange
+      const built = buildShortcut(["Control", "Option"], name);
+      assert.ok(built.ok);
+
+      // Act
+      const parts = parseShortcut(built.value);
+
+      // Assert
+      assert.deepEqual(parts, { modifiers: ["Control", "Option"], key: name }, name);
+    }
+  }
 });
 
 test("key names follow the global-hotkey spelling", () => {

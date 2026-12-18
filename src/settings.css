@@ -236,7 +236,14 @@ input:focus, select:focus, textarea:focus {
   outline-offset: -1px;
 }
 
-input.hotkey { cursor: pointer; max-width: 320px; }
+.hotkey-editor { flex-wrap: wrap; }
+.hotkey-editor .modifiers { display: inline-flex; gap: 4px; }
+button.modifier { min-width: 32px; padding: 3px 6px; color: #888; }
+button.modifier.on { background: #2b4a8a; border-color: #3d6fd9; color: #fff; }
+button.modifier.on:hover:not(:disabled) { background: #33569e; }
+.hotkey-plus { color: #888; }
+select.hotkey-key { width: auto; min-width: 150px; }
+.row input.hotkey { cursor: pointer; flex: 0 1 140px; }
 
 .checkbox, .radio {
   display: inline-flex;
