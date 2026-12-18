@@ -122,6 +122,14 @@ Design invariants:
   it does not show the serde message (which may contain values), only the key names. Execution failures are also turned by
   `override_failure` into fixed text + exit code (the original error contains the full command and the child's stderr, which may include values)
 - The confirmation dialog is our own `<dialog>`, not `window.confirm` (confirm does not work in some webviews)
+- Global hotkeys (`hotkeyControl`): modifier toggles + key list, plus Record. **The screen must never show a hotkey
+  other than the saved one.** `parseShortcut` returns `raw` for anything the toggles cannot show exactly (CmdOrCtrl,
+  which is a different key per platform; empty tokens; two keys; keys global-hotkey cannot read; non-ASCII
+  whitespace, which Rust and JS trim differently), and the field shows it as written until the user changes it.
+  The list leaves out NumpadEqual / NumpadEnter: global-hotkey 0.8.0 registers them on Windows as E and the main
+  Enter key. Record accepts every name global-hotkey parses (`OTHER_KEYS`). Record is a readonly `<input>`, not a
+  button: WebKit does not focus a button on click. A rejected Record press restores the field's state and error
+  from focus time without writing the draft
 - A field with `usedWhen` (a predicate in `settings-fields.ts`) is greyed out while the other settings make Astragal
   ignore it: Ask AI's provider / model / effort need `ai.enabled` and a provider that reads them; a tool's model and
   API key need the tool turned on. A condition on a key that `config_override_command` overrides counts as met
