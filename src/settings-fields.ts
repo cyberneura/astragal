@@ -20,6 +20,243 @@ export type RecordResult =
 
 const MODIFIER_KEYS = new Set(["Control", "Alt", "Shift", "Meta", "OS", "AltGraph", "CapsLock", "Fn"]);
 
+/** The modifiers in the order config.yaml writes them ("Control+Option+Shift+Command+A"). */
+export const MODIFIERS = ["Control", "Option", "Shift", "Command"] as const;
+export type Modifier = (typeof MODIFIERS)[number];
+
+export interface KeyGroup {
+  label: string;
+  keys: Array<{ name: string; label: string }>;
+}
+
+const named = (pairs: Array<[string, string]>) => pairs.map(([name, label]) => ({ name, label }));
+const plain = (names: string[]) => names.map((name) => ({ name, label: name }));
+
+/**
+ * The keys a hotkey can end with, named as global-hotkey parses them. F21-F24 parse, but
+ * global-hotkey has no macOS key code for them, so they would register and never fire.
+ */
+export const KEY_GROUPS: KeyGroup[] = [
+  { label: "Letters", keys: plain("ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("")) },
+  { label: "Digits", keys: plain("0123456789".split("")) },
+  { label: "Function keys", keys: plain(Array.from({ length: 20 }, (_, i) => `F${i + 1}`)) },
+  {
+    label: "Editing and navigation",
+    keys: named([
+      ["Space", "Space"],
+      ["Enter", "Enter"],
+      ["Tab", "Tab"],
+      ["Escape", "Escape"],
+      ["Backspace", "Backspace"],
+      ["Delete", "Delete"],
+      ["Insert", "Insert"],
+      ["Home", "Home"],
+      ["End", "End"],
+      ["PageUp", "Page Up"],
+      ["PageDown", "Page Down"],
+      ["ArrowUp", "↑ Up"],
+      ["ArrowDown", "↓ Down"],
+      ["ArrowLeft", "← Left"],
+      ["ArrowRight", "→ Right"],
+    ]),
+  },
+  {
+    label: "Symbols",
+    keys: named([
+      ["Minus", "-  Minus"],
+      ["Equal", "=  Equal"],
+      ["BracketLeft", "[  Left bracket"],
+      ["BracketRight", "]  Right bracket"],
+      ["Backslash", "\\  Backslash"],
+      ["Semicolon", ";  Semicolon"],
+      ["Quote", "'  Quote"],
+      ["Backquote", "`  Backquote"],
+      ["Comma", ",  Comma"],
+      ["Period", ".  Period"],
+      ["Slash", "/  Slash"],
+    ]),
+  },
+  {
+    label: "Numpad",
+    keys: [
+      ...Array.from({ length: 10 }, (_, i) => ({ name: `Numpad${i}`, label: `Numpad ${i}` })),
+      ...named([
+        ["NumpadAdd", "Numpad +"],
+        ["NumpadSubtract", "Numpad -"],
+        ["NumpadMultiply", "Numpad *"],
+        ["NumpadDivide", "Numpad /"],
+        ["NumpadDecimal", "Numpad ."],
+      ]),
+    ],
+  },
+];
+
+/**
+ * Keys global-hotkey also parses but the list leaves out, because only some platforms can
+ * register them (F21-F24, Scroll Lock and Pause on Windows only). Record still takes them,
+ * as it did before the list existed. NumpadEqual and NumpadEnter are here because global-hotkey
+ * 0.8.0 registers them on Windows as E and as the main Enter key, so picking them there would take
+ * Ctrl+E or Ctrl+Enter (etc.) from every app.
+ */
+const OTHER_KEYS = [
+  "NumpadEqual",
+  "NumpadEnter",
+  "CapsLock",
+  "F21",
+  "F22",
+  "F23",
+  "F24",
+  "PrintScreen",
+  "ScrollLock",
+  "Pause",
+  "NumLock",
+  "AudioVolumeDown",
+  "AudioVolumeUp",
+  "AudioVolumeMute",
+  "MediaPlay",
+  "MediaPause",
+  "MediaPlayPause",
+  "MediaStop",
+  "MediaTrackNext",
+  "MediaTrackPrevious",
+];
+
+const LISTED_KEYS = KEY_GROUPS.flatMap((group) => group.keys.map((key) => key.name));
+const KEY_NAMES = new Map([...LISTED_KEYS, ...OTHER_KEYS].map((name) => [name.toUpperCase(), name]));
+
+/** Other spellings global-hotkey accepts for the same keys. */
+const KEY_ALIASES: Record<string, string> = {
+  UP: "ArrowUp",
+  DOWN: "ArrowDown",
+  LEFT: "ArrowLeft",
+  RIGHT: "ArrowRight",
+  ESC: "Escape",
+  "-": "Minus",
+  "=": "Equal",
+  "[": "BracketLeft",
+  "]": "BracketRight",
+  "\\": "Backslash",
+  ";": "Semicolon",
+  "'": "Quote",
+  "`": "Backquote",
+  ",": "Comma",
+  ".": "Period",
+  "/": "Slash",
+  NUMPADPLUS: "NumpadAdd",
+  NUMADD: "NumpadAdd",
+  NUMPLUS: "NumpadAdd",
+  NUMSUBTRACT: "NumpadSubtract",
+  NUMMULTIPLY: "NumpadMultiply",
+  NUMDIVIDE: "NumpadDivide",
+  NUMDECIMAL: "NumpadDecimal",
+  NUMEQUAL: "NumpadEqual",
+  NUMENTER: "NumpadEnter",
+  VOLUMEDOWN: "AudioVolumeDown",
+  VOLUMEUP: "AudioVolumeUp",
+  VOLUMEMUTE: "AudioVolumeMute",
+  PAUSEBREAK: "Pause",
+  MEDIATRACKPREV: "MediaTrackPrevious",
+};
+
+const NEEDS_MODIFIER = "Use at least one modifier (Control, Option, Shift or Command), or a function key.";
+
+/** Whether the key list offers the key. */
+export function isListedKey(name: string): boolean {
+  return LISTED_KEYS.includes(name);
+}
+
+/** Whether global-hotkey can parse the key (spelled as the picker and the recorder write it). */
+function isParsableKey(name: string): boolean {
+  return KEY_NAMES.get(name.toUpperCase()) === name;
+}
+
+/**
+ * The picker's name for a key written in the config file ("KeyA", "a", "Up", ","). A key
+ * global-hotkey does not know comes back as written, so it is shown and kept, not dropped.
+ */
+export function canonicalKey(token: string): string {
+  const upper = token.toUpperCase();
+  const letter = /^KEY([A-Z])$/.exec(upper);
+  if (letter) return letter[1];
+  const digit = /^DIGIT(\d)$/.exec(upper);
+  if (digit) return digit[1];
+  const numpad = /^NUM(\d)$/.exec(upper);
+  if (numpad) return `Numpad${numpad[1]}`;
+  return KEY_NAMES.get(upper) ?? KEY_ALIASES[upper] ?? token;
+}
+
+/**
+ * CmdOrCtrl is not read: global-hotkey makes it Command on macOS and Control on Windows,
+ * and rewriting it as one of them would change the hotkey on the other platform.
+ */
+function modifierOf(token: string): Modifier | null {
+  switch (token.toUpperCase()) {
+    case "CONTROL":
+    case "CTRL":
+      return "Control";
+    case "OPTION":
+    case "ALT":
+      return "Option";
+    case "SHIFT":
+      return "Shift";
+    case "COMMAND":
+    case "CMD":
+    case "SUPER":
+      return "Command";
+    default:
+      return null;
+  }
+}
+
+export interface ShortcutParts {
+  modifiers: Modifier[];
+  key: string;
+  /** The value as written, when the toggles and the list cannot show it as it is. */
+  raw?: string;
+}
+
+/** Only the whitespace JS and Rust (global-hotkey) both trim, so neither drops what the other keeps. */
+function trimAscii(text: string): string {
+  return text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+}
+
+/**
+ * Splits a config value into the toggles and the key. An empty value has neither. A value the
+ * toggles cannot show exactly (an empty token, two keys, a key before a modifier, CmdOrCtrl, a key
+ * global-hotkey does not know) comes back as `raw`, so the screen never shows a different hotkey
+ * than the one that is saved.
+ */
+export function parseShortcut(value: string): ShortcutParts {
+  const text = trimAscii(value);
+  if (text === "") return { modifiers: [], key: "" };
+  const tokens = text.split("+").map(trimAscii);
+  const key = canonicalKey(tokens.pop() ?? "");
+  const held = new Set<Modifier>();
+  for (const token of tokens) {
+    const modifier = modifierOf(token);
+    if (!modifier) return { modifiers: [], key: "", raw: text };
+    held.add(modifier);
+  }
+  if (!isParsableKey(key)) return { modifiers: [], key: "", raw: text };
+  return { modifiers: MODIFIERS.filter((name) => held.has(name)), key };
+}
+
+export type BuiltShortcut = { ok: true; value: string } | { ok: false; message: string };
+
+/** Joins the toggles and the key back into a config value. Nothing chosen disables the hotkey. */
+export function buildShortcut(modifiers: readonly Modifier[], key: string): BuiltShortcut {
+  const ordered = MODIFIERS.filter((name) => modifiers.includes(name));
+  if (key === "") {
+    return ordered.length === 0 ? { ok: true, value: "" } : { ok: false, message: "Choose a key." };
+  }
+  if (ordered.length === 0 && !isFunctionKey(key)) return { ok: false, message: NEEDS_MODIFIER };
+  return { ok: true, value: [...ordered, key].join("+") };
+}
+
+function isFunctionKey(key: string): boolean {
+  return /^F\d{1,2}$/.test(key);
+}
+
 /**
  * Turns a keydown into a global shortcut string in the format config.yaml uses
  * ("Control+Option+Command+A"). The key comes from `code` (the physical key), which is
@@ -39,13 +276,12 @@ export function recordShortcut(event: KeyLike): RecordResult {
     if (event.key === "Escape") return { kind: "cancel" };
     if (event.key === "Backspace" || event.key === "Delete") return { kind: "clear" };
   }
-  const key = keyName(event.code);
-  const isFunctionKey = /^F\d{1,2}$/.test(key);
-  if (modifiers.length === 0 && !isFunctionKey) {
-    return {
-      kind: "error",
-      message: "Use at least one modifier (Control, Option, Shift or Command), or a function key.",
-    };
+  const key = canonicalKey(keyName(event.code));
+  if (!isParsableKey(key)) {
+    return { kind: "error", message: `${key} cannot be used for a global hotkey. Choose another key.` };
+  }
+  if (modifiers.length === 0 && !isFunctionKey(key)) {
+    return { kind: "error", message: NEEDS_MODIFIER };
   }
   return { kind: "shortcut", value: [...modifiers, key].join("+") };
 }

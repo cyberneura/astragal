@@ -22,6 +22,12 @@ import {
   parseBreakpoints,
   parseLines,
   parseMap,
+  buildShortcut,
+  isListedKey,
+  KEY_GROUPS,
+  MODIFIERS,
+  type Modifier,
+  parseShortcut,
   recordShortcut,
   providerTool,
   setPath,
@@ -32,6 +38,7 @@ import {
   type UsedWhen,
 } from "./settings-fields.ts";
 import { MAX_SPLITS } from "./pane-layout.ts";
+import { shortcutLabel } from "./platform.ts";
 
 type Config = Record<string, unknown>;
 
@@ -227,7 +234,7 @@ const SECTIONS: Section[] = [
   },
   {
     title: "Global hotkeys",
-    note: "Click a field and press the keys. Backspace disables the hotkey, Escape cancels.",
+    note: "Turn on the modifiers and choose the key, or click Record and press the keys (there, Backspace disables the hotkey and Escape cancels). Function keys can be chosen from the list without pressing them.",
     fields: [
       { path: "hotkeys.window", label: "Show the main window", help: "Works from any app.", kind: "hotkey" },
       { path: "hotkeys.small_window", label: "Show the small window", help: "Works from any app.", kind: "hotkey" },
@@ -541,8 +548,9 @@ function renderField(spec: FieldSpec): HTMLElement {
     reset = button("Default", () => {
       setPath(draft, spec.path, defaultValue(spec.path));
       inputErrors.delete(spec.path);
-      rerender();
+      // Before rerender: it clears the last save's error, which rerender would show again
       markChanged(spec.path);
+      rerender();
     }, "link");
     reset.title = "Reset to the default value";
     reset.disabled = isLocked;
@@ -786,29 +794,98 @@ function numberProblem(path: string, value: number): string | undefined {
   return undefined;
 }
 
+const MODIFIER_LABELS: Record<Modifier, { mac: string; windows: string }> = {
+  Control: { mac: "⌃", windows: "Ctrl" },
+  Option: { mac: "⌥", windows: "Alt" },
+  Shift: { mac: "⇧", windows: "Shift" },
+  Command: { mac: "⌘", windows: "Win" },
+};
+
+const MODIFIER_TITLES: Record<Modifier, { mac: string; windows: string }> = {
+  Control: { mac: "Control", windows: "Ctrl" },
+  Option: { mac: "Option", windows: "Alt" },
+  Shift: { mac: "Shift", windows: "Shift" },
+  Command: { mac: "Command", windows: "Windows key" },
+};
+
+/**
+ * Two ways to set a hotkey: toggle the modifiers and pick the key from the list, or click
+ * Record and press the keys. The list is there for keys the window may never see, such as
+ * F-keys that macOS turns into brightness or volume keys, or a combination another app holds.
+ */
 function hotkeyControl(
   spec: FieldSpec,
   isLocked: boolean,
   update: (next: unknown, error?: string) => void,
 ): HTMLElement {
-  const current = () => ((getPath(draft, spec.path) as string | null) ?? "").trim();
-  const shown = () => current() || "Disabled";
-  const input = el("input", {
+  const saved = () => (getPath(draft, spec.path) as string | null) ?? "";
+  // The control is rebuilt from the draft, so an error from a half-made combination is gone with it
+  inputErrors.delete(spec.path);
+  let parts = parseShortcut(saved());
+  let beforeRecord = { parts, error: undefined as string | undefined };
+  let recordRejected = false;
+
+  const toggles = new Map<Modifier, HTMLButtonElement>();
+  for (const name of MODIFIERS) {
+    const toggle = button(
+      shortcutLabel(MODIFIER_LABELS[name].mac, MODIFIER_LABELS[name].windows),
+      () => {
+        const held = parts.modifiers.includes(name);
+        parts = {
+          // A value shown as written starts over from this modifier
+          key: parts.raw === undefined ? parts.key : "",
+          modifiers: held ? parts.modifiers.filter((m) => m !== name) : [...parts.modifiers, name],
+        };
+        commit();
+      },
+      "modifier",
+    );
+    toggle.title = shortcutLabel(MODIFIER_TITLES[name].mac, MODIFIER_TITLES[name].windows);
+    toggle.disabled = isLocked;
+    toggles.set(name, toggle);
+  }
+
+  const select = el("select", { className: "hotkey-key", disabled: isLocked });
+  select.append(el("option", { value: "", textContent: "No key" }));
+  for (const group of KEY_GROUPS) {
+    const optgroup = el("optgroup", { label: group.label });
+    for (const key of group.keys) optgroup.append(el("option", { value: key.name, textContent: key.label }));
+    select.append(optgroup);
+  }
+  let rawOption: HTMLOptionElement | null = null;
+  let unlistedOption: HTMLOptionElement | null = null;
+  select.addEventListener("change", () => {
+    parts = { modifiers: parts.modifiers, key: select.value };
+    commit();
+  });
+
+  const record = el("input", {
     type: "text",
     readOnly: true,
-    value: shown(),
+    value: "Record…",
     disabled: isLocked,
     className: "hotkey",
+    title: "Click, then press the whole combination",
   });
-  input.addEventListener("focus", () => {
-    input.value = "Press keys…";
+  record.addEventListener("focus", () => {
+    beforeRecord = { parts, error: inputErrors.get(spec.path) };
+    record.value = "Press keys…";
   });
-  input.addEventListener("blur", () => {
-    // Leaving the field drops a rejected key press; the recorded value stays as it was
-    if (inputErrors.has(spec.path)) update(getPath(draft, spec.path));
-    input.value = shown();
+  record.addEventListener("blur", () => {
+    record.value = "Record…";
+    // After the current task: a re-render after a rejected save removes the field while it has
+    // focus, and the field that replaced it must keep its own errors
+    queueMicrotask(() => {
+      if (!recordRejected || !record.isConnected) return;
+      // A rejected key press is dropped: the field goes back to what it showed before Record,
+      // and the draft is not rewritten (it may hold a spelling or a value the toggles would refuse)
+      recordRejected = false;
+      parts = beforeRecord.parts;
+      update(getPath(draft, spec.path), beforeRecord.error);
+      sync();
+    });
   });
-  input.addEventListener("keydown", (event) => {
+  record.addEventListener("keydown", (event) => {
     event.preventDefault();
     event.stopPropagation();
     const result = recordShortcut(event);
@@ -816,29 +893,78 @@ function hotkeyControl(
       case "pending":
         return;
       case "cancel":
-        input.blur();
+        record.blur();
         return;
       case "clear":
-        update("");
-        input.value = shown();
-        input.blur();
+        recordRejected = false;
+        parts = { modifiers: [], key: "" };
+        commit();
+        record.blur();
         return;
       case "error":
+        recordRejected = true;
         update(getPath(draft, spec.path), result.message);
         return;
       case "shortcut":
-        update(result.value);
-        input.value = shown();
-        input.blur();
+        recordRejected = false;
+        parts = parseShortcut(result.value);
+        commit();
+        record.blur();
         return;
     }
   });
+
   const disable = button("Disable", () => {
-    update("");
-    input.value = shown();
+    parts = { modifiers: [], key: "" };
+    commit();
   });
   disable.disabled = isLocked;
-  return el("div", { className: "row" }, [input, disable]);
+
+  function sync(): void {
+    for (const [name, toggle] of toggles) {
+      const held = parts.modifiers.includes(name);
+      toggle.classList.toggle("on", held);
+      toggle.setAttribute("aria-pressed", String(held));
+    }
+    if (parts.key !== "" && !isListedKey(parts.key)) {
+      // A key the list leaves out (recorded, or written in the file) is shown, not replaced. It is
+      // not offered again once another key is chosen: some of these register as other keys on Windows
+      unlistedOption ??= el("option");
+      unlistedOption.value = unlistedOption.textContent = parts.key;
+      select.append(unlistedOption);
+    } else {
+      unlistedOption?.remove();
+      unlistedOption = null;
+    }
+    if (parts.raw !== undefined) {
+      rawOption ??= el("option", { value: "\u0000raw" });
+      rawOption.textContent = `${parts.raw} (as written in the file)`;
+      select.prepend(rawOption);
+      select.value = rawOption.value;
+    } else {
+      rawOption?.remove();
+      rawOption = null;
+      select.value = parts.key;
+    }
+  }
+
+  function commit(): void {
+    // A value chosen another way ends the rejected recording; its blur must not undo it
+    recordRejected = false;
+    sync();
+    const built = buildShortcut(parts.modifiers, parts.key);
+    if (built.ok) update(built.value);
+    else update(getPath(draft, spec.path), built.message);
+  }
+
+  sync();
+  return el("div", { className: "row hotkey-editor" }, [
+    el("div", { className: "modifiers" }, [...toggles.values()]),
+    el("span", { className: "hotkey-plus", textContent: "+" }),
+    select,
+    record,
+    disable,
+  ]);
 }
 
 function secretControl(spec: FieldSpec): HTMLElement {
