@@ -2,31 +2,12 @@
 // (CYBERNEURA-DEV-1477).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  adjacentCandidate,
-  clampToGrid,
-  fitLayout,
-  gridFor,
-  neighbor,
-  slotAt,
-  slotForNewTab,
-  slotRect,
-  slotsOf,
-} from "../src/pane-layout.ts";
-import type { Grid, Layout, Slot } from "../src/pane-layout.ts";
+import { gridFor, groupTabs, layoutForGroup, moveTab, neighbor, slotAt, slotRect, slotsOf } from "../src/pane-layout.ts";
 
-const ONE: Grid = { cols: 1, rows: 1 };
-const TWO_COLS: Grid = { cols: 2, rows: 1 };
-const TWO_ROWS: Grid = { cols: 1, rows: 2 };
-const TWO_BY_TWO: Grid = { cols: 2, rows: 2 };
-
-function layout(entries: [Slot, number][], focused: Slot = slotAt(0, 0)): Layout {
-  return { slots: new Map(entries), focused };
-}
-
-function entries(result: Layout): [Slot, number][] {
-  return [...result.slots].sort((a, b) => a[0] - b[0]);
-}
+const ONE = { cols: 1, rows: 1 };
+const TWO_COLS = { cols: 2, rows: 1 };
+const TWO_ROWS = { cols: 1, rows: 2 };
+const TWO_BY_TWO = { cols: 2, rows: 2 };
 
 test("adds a column or a row only past each breakpoint", () => {
   // Arrange
@@ -64,143 +45,57 @@ test("slots are numbered by position, so a slot keeps its number when the grid c
   assert.deepEqual(twoByTwo, [slotAt(0, 0), slotAt(0, 1), slotAt(1, 0), slotAt(1, 1)]);
 });
 
-test("a new pane is filled from the background tabs, most recently used first", () => {
-  // Arrange: tab 1 is shown, tabs 2 and 3 are in the background (3 used more recently)
-  const before = layout([[slotAt(0, 0), 1]]);
+test("resizing groups consecutive tabs in display order without changing the order", () => {
+  const order = [4, 1, 7, 2, 3, 5];
+  const wide = groupTabs(order, 4);
+  assert.deepEqual(wide, [[4, 1, 7, 2], [3, 5]]);
+  assert.deepEqual(groupTabs(wide.flat(), 1), [[4], [1], [7], [2], [3], [5]]);
+  assert.deepEqual(groupTabs([], 4), []);
+});
 
-  // Act
-  const after = fitLayout(before, TWO_COLS, [1, 3, 2], new Map());
-
-  // Assert
-  assert.deepEqual(entries(after), [
-    [slotAt(0, 0), 1],
-    [slotAt(0, 1), 3],
+test("the selected group fills panes in row order and keeps the selected tab focused", () => {
+  const result = layoutForGroup([4, 1, 7, 2], TWO_BY_TWO, 7);
+  assert.deepEqual([...result.slots], [
+    [slotAt(0, 0), 4],
+    [slotAt(0, 1), 1],
+    [slotAt(1, 0), 7],
+    [slotAt(1, 1), 2],
   ]);
+  assert.equal(result.focused, slotAt(1, 0));
 });
 
-test("new panes stay empty when there are no background tabs", () => {
-  // Arrange
-  const before = layout([[slotAt(0, 0), 1]]);
-
-  // Act
-  const after = fitLayout(before, TWO_BY_TWO, [1], new Map());
-
-  // Assert
-  assert.deepEqual(entries(after), [[slotAt(0, 0), 1]]);
-  assert.equal(after.focused, slotAt(0, 0));
+test("a partial group leaves its remaining panes empty", () => {
+  const result = layoutForGroup([6, 5], TWO_BY_TWO, null, slotAt(1, 1));
+  assert.deepEqual([...result.slots], [[slotAt(0, 0), 6], [slotAt(0, 1), 5]]);
+  assert.equal(result.focused, slotAt(1, 1));
+  assert.equal(layoutForGroup([5], ONE, 5, slotAt(1, 1)).focused, slotAt(0, 0));
 });
 
-test("panes that no longer fit drop out of the layout (they become background tabs)", () => {
-  // Arrange
-  const before = layout([
-    [slotAt(0, 0), 1],
-    [slotAt(0, 1), 2],
-    [slotAt(1, 0), 3],
-    [slotAt(1, 1), 4],
-  ]);
-
-  // Act
-  const after = fitLayout(before, ONE, [1, 2, 3, 4], new Map());
-
-  // Assert
-  assert.deepEqual(entries(after), [[slotAt(0, 0), 1]]);
+test("moving a tab changes its pane position without changing the focused tab", () => {
+  const groups = [[1, 2, 3, 4], [5, 6]];
+  moveTab(groups, 4, 1, true, 4);
+  assert.deepEqual(groups, [[4, 1, 2, 3], [5, 6]]);
+  assert.equal(layoutForGroup(groups[0], TWO_BY_TWO, 4).focused, slotAt(0, 0));
+  moveTab(groups, 4, 2, false, 4);
+  assert.deepEqual(groups, [[1, 2, 4, 3], [5, 6]]);
 });
 
-test("the focused session stays visible when its pane no longer fits", () => {
-  // Arrange: the user is typing in the right pane
-  const before = layout(
-    [
-      [slotAt(0, 0), 1],
-      [slotAt(0, 1), 2],
-    ],
-    slotAt(0, 1),
-  );
-
-  // Act
-  const after = fitLayout(before, ONE, [2, 1], new Map());
-
-  // Assert
-  assert.deepEqual(entries(after), [[slotAt(0, 0), 2]]);
-  assert.equal(after.focused, slotAt(0, 0));
+test("moving between groups leaves space in the source group and handles a full destination", () => {
+  const groups = [[1, 2, 3, 4], [5, 6]];
+  moveTab(groups, 6, 1, true, 4);
+  assert.deepEqual(groups, [[6, 1, 2, 3], [4], [5]]);
+  moveTab(groups, 5, 4, false, 4);
+  assert.deepEqual(groups, [[6, 1, 2, 3], [4, 5]]);
+  moveTab(groups, 3, 4, true, 4);
+  assert.deepEqual(groups, [[6, 1, 2], [3, 4, 5]]);
 });
 
-test("a session goes back to the pane it was pushed out of", () => {
-  // Arrange: tab 2 used to be on the right, tab 3 was used more recently
-  const before = layout([[slotAt(0, 0), 1]]);
-  const lastSlot = new Map<number, Slot>([[2, slotAt(0, 1)]]);
-
-  // Act
-  const after = fitLayout(before, TWO_COLS, [1, 3, 2], lastSlot);
-
-  // Assert
-  assert.deepEqual(entries(after), [
-    [slotAt(0, 0), 1],
-    [slotAt(0, 1), 2],
-  ]);
-});
-
-test("a pushed-out session fills a pane that opens elsewhere in the same change", () => {
-  // Arrange: the window turns from tall to wide, so the bottom pane goes and a right one comes
-  const before = layout([
-    [slotAt(0, 0), 1],
-    [slotAt(1, 0), 2],
-  ]);
-
-  // Act
-  const after = fitLayout(before, TWO_COLS, [1, 2], new Map([[2, slotAt(1, 0)]]));
-
-  // Assert
-  assert.deepEqual(entries(after), [
-    [slotAt(0, 0), 1],
-    [slotAt(0, 1), 2],
-  ]);
-});
-
-test("an empty focused pane outside the grid moves focus to the nearest pane", () => {
-  // Arrange
-  const before = layout([[slotAt(0, 0), 1]], slotAt(1, 1));
-
-  // Act
-  const after = fitLayout(before, TWO_COLS, [1], new Map());
-
-  // Assert
-  assert.equal(after.focused, slotAt(0, 1));
-  assert.equal(clampToGrid(slotAt(3, 3), TWO_BY_TWO), slotAt(1, 1));
-});
-
-test("closing a tab shows the background tab next to it in tab order", () => {
-  // Arrange: tabs 1..4 in order, 3 was closed (it was at index 2), 1 is in another pane
-  const rest = [1, 2, 4];
-  const background = new Set([2, 4]);
-
-  // Act
-  const next = adjacentCandidate(rest, 2, (id) => background.has(id));
-  const last = adjacentCandidate([1, 2], 2, (id) => id !== 1);
-  const none = adjacentCandidate([1], 1, () => false);
-
-  // Assert
-  assert.equal(next, 4);
-  assert.equal(last, 2);
-  assert.equal(none, undefined);
-  assert.equal(adjacentCandidate([], 0, () => true), undefined);
-});
-
-test("a new tab goes to the focused pane if empty, then the first empty pane, then replaces", () => {
-  // Arrange
-  const focusedEmpty = layout([[slotAt(0, 0), 1]], slotAt(1, 1));
-  const otherEmpty = layout([[slotAt(0, 0), 1]], slotAt(0, 0));
-  const full = layout(
-    [
-      [slotAt(0, 0), 1],
-      [slotAt(0, 1), 2],
-    ],
-    slotAt(0, 1),
-  );
-
-  // Act & Assert
-  assert.equal(slotForNewTab(focusedEmpty, TWO_BY_TWO), slotAt(1, 1));
-  assert.equal(slotForNewTab(otherEmpty, TWO_BY_TWO), slotAt(0, 1));
-  assert.equal(slotForNewTab(full, TWO_COLS), slotAt(0, 1));
+test("dragging tabs in a one-pane window reorders its single-tab groups", () => {
+  const groups = [[1], [2], [3]];
+  moveTab(groups, 1, 3, false, 1);
+  assert.deepEqual(groups, [[2], [3], [1]]);
+  moveTab(groups, 1, 2, true, 1);
+  assert.deepEqual(groups, [[1], [2], [3]]);
 });
 
 test("moving between panes stops at the edges", () => {

@@ -106,7 +106,31 @@ html, body {
   display: none;
 }
 
+#tabs.grouped {
+  gap: 6px;
+}
+
+.tab-group {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+#tabs.grouped .tab-group {
+  padding: 2px;
+  border: 1px solid #30343a;
+  border-radius: 8px;
+}
+
+#tabs.grouped .tab-group.visible-group {
+  border-color: #3a6ea5;
+  background: #3a6ea526;
+}
+
 .tab-button {
+  position: relative;
+  touch-action: none;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -137,6 +161,30 @@ html, body {
 .tab-button.in-pane {
   color: #c8c8c8;
   box-shadow: inset 0 -2px 0 #4d4d4d;
+}
+
+.tab-button.dragging {
+  opacity: 0.45;
+}
+
+.tab-button.drop-before::after,
+.tab-button.drop-after::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 1px;
+  background: #86bafa;
+  pointer-events: none;
+}
+
+.tab-button.drop-before::after {
+  left: 0;
+}
+
+.tab-button.drop-after::after {
+  right: 0;
 }
 
 .tab-close {
