@@ -4,6 +4,28 @@ A lightweight terminal app for macOS and Windows (Tauri 2.x + xterm.js).
 
 Website: https://www.cyberneura.com/app/astragal
 
+![Showing a chart with imgcat, then pressing Down after a failed command to get the fix typed in](docs/images/demo.gif)
+
+## What it can do
+
+**[See every feature with screenshots →](docs/features.md)**
+
+- **A terminal under the menu bar icon.** A small popover terminal drops down from the menu bar (the notification
+  area on Windows). It and the tabbed main window each have a global hotkey.
+- **Panes that follow the window size.** A wide window splits into columns and a tall one into rows, by itself.
+- **Chat with Claude Code or Codex.** A chat pane next to the terminal, using the CLI you already log in to. Your
+  last commands and their output go with each message, with secret-looking lines left out.
+- **Ask AI (Cmd+I).** Describe a command in words and it is typed into the prompt. It never presses Enter.
+- **Tab names and summaries.** Each tab is named after what you do in it, with a short summary.
+- **Next-command suggestions.** Press Down at an empty prompt for the command you likely want next.
+- **Inline images.** `imgcat` and SIXEL images are drawn in the terminal.
+- **Drop files to copy them over ssh** (macOS), with the same host and key as the ssh in the tab.
+
+The AI features can use the Anthropic or OpenAI API, Claude Code, Codex, or the model on the Mac (`fm`). Ask AI,
+tab summaries and suggestions are off by default.
+
+## Feature list
+
 - A main window with tabs. Hiding a window with no tabs left and showing it again
   opens a fresh tab, in both the main window and the popover
 - Split panes that follow the window size. When the terminal area gets wider than
