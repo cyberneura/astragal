@@ -79,8 +79,8 @@ export function attachChatResizer(workspace: HTMLElement, pane: HTMLElement): HT
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", end);
     handle.addEventListener("pointercancel", end);
-    // Capture can be released without pointerup / pointercancel. If it were left set,
-    // pointer-events: none would never be undone
+    // Capture can be released without pointerup / pointercancel. Without this the
+    // chat-resizing class would stay, and its pointer-events: none would never be undone
     handle.addEventListener("lostpointercapture", end);
   });
   return handle;

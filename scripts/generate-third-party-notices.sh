@@ -63,7 +63,7 @@ for (const name of deps.sort()) {
   console.log(`  ${name} ${pkg.version}${repo ? ` (${repo})` : ""}`);
   console.log("");
   if (files.length === 0) {
-    // A package that does not ship its license text. Keep only the license name and the source
+    // A package that does not ship its license text. Keep the package, its license name and the source
     console.log("The package does not ship its license text; see the repository above.");
     console.log("");
     continue;

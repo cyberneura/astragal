@@ -235,7 +235,7 @@ html, body {
   background: #3a3a3a;
 }
 
-/* Mouse integration (mouse-integration.ts). Struck through when OFF, so the color shows the state */
+/* Mouse integration (mouse-integration.ts). When OFF it is struck through and its color changes too */
 #mouse-toggle .mouse-off-slash {
   display: none;
 }

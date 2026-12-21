@@ -5,7 +5,7 @@ import type { IDisposable, Terminal } from "xterm";
 //
 // Pass the last lines of a tab that had output to Rust (tab_summary.rs) and have the LLM produce a
 // name and a summary. The name goes on the tab label; the summary in the tooltip or the two lines below the tab bar
-// (tab_summary.display)。
+// (tab_summary.display).
 //
 // - Only tabs where "IDLE_MS has passed since output stopped" are sent. Sending while output keeps
 //   flowing would be stale at once, and CLI launches would pile up

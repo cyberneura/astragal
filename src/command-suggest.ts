@@ -4,7 +4,7 @@ import { canPaste, canSuggest } from "./command-suggest-state";
 
 // ── Suggesting the next command to type (↓ key, CYBERNEURA-DEV-1393) ─────────
 //
-// Pressing ↓ at an empty shell prompt sends the most recent completed command and its output to the
+// Pressing ↓ at an empty shell prompt sends the recent completed commands and their output (up to `context_turns`) to the
 // provider, and pastes the one-line command it returns at the prompt. **Enter is not sent** — the user
 // looks at it and decides whether to run it. Replies containing newlines or control characters are
 // rejected on the Rust side (parse_reply in command_suggest.rs).
