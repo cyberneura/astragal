@@ -12,8 +12,8 @@ This is a public repository, so **the README, UI strings, error messages and war
 It is the development notes for agents, and developer documentation in the public repositories
 is kept in English as well.
 
-Code comments are still in Japanese at the moment. cyberneura's other public repositories
-(runandlog / j-menu) have their comments in English too, so there is room to align them eventually.
+Code comments, test names and scripts are in English too (CYBERNEURA-DEV-1608 translated the last Japanese ones).
+Japanese stays only where it is data: test inputs for CJK width, full-width text and the like.
 
 ## Layout
 
@@ -732,6 +732,29 @@ Karabiner Elements. beckwell has the same mechanism.
   `slice_uuid`); since it is stripped, the frames' functions and landing pads were found from LC_FUNCTION_STARTS and the
   LSDA in `__unwind_info`. Functions on the panic path can be identified by string references such as
   `"panic in a function that cannot unwind"`
+
+### Quitting with Cmd+Q (src-tauri/src/quit.rs)
+
+Cmd+Q does not quit at once: it shows a "Quit Astragal?" sheet on the main window, and Quit or a second Cmd+Q
+quits (ported from cyberneura/dagscape by way of cyberneura/flashcap). Clicking Quit Astragal in the app menu
+quits without asking.
+
+- An `NSEvent` local monitor registered in `setup` sees Cmd+Q before the menu and the WebView and swallows it.
+  The app menu's Quit is our own `MenuItem` (`quit::MENU_ID`) **without a shortcut** instead of
+  `PredefinedMenuItem::quit` (that one sends `terminate:` and cannot tell a click from Cmd+Q). A Cmd+Q the monitor
+  does not see (a menu being tracked) then does nothing rather than quitting without asking.
+- Judged by the character Cmd produces (the menu's layer), by position for layouts whose Cmd layer is not ASCII;
+  Shift / Option / Control pass through; key repeat is ignored. Nothing is shown while main already has a sheet.
+- **The sheet always goes on main, also for a Cmd+Q in the popover.** main is shown first with `present_window`
+  (so it is in the Dock) *before* the dialog is made: rfd notes the activation policy when it makes the sheet and
+  puts that policy back when the sheet closes. After Cancel, `dock_follows` runs again in case main was hidden
+  meanwhile.
+- The second Cmd+Q quits only while the sheet is still on main and only when it was sent to main or its sheet
+  (`sent_to`): after Cancel the answer reaches the callback on another thread, and a Cmd+Q in that gap, or one in
+  the popover that has not seen the question, must not count as agreement.
+- `hide_on_blur` does not hide a window that has a sheet: the sheet takes the focus from it, and hiding the window
+  would take the question away with it.
+- The Dock's Quit, the tray's Quit, logging out and shutting down are not affected. Not verified on a real Mac.
 
 ### Do not wait for requestAnimationFrame in a hidden window
 
