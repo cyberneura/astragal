@@ -53,9 +53,13 @@ version = "0.1.0"
 dependencies = [
  "auto-launch",
  "base64 0.22.1",
+ "block2",
  "cc",
  "dirs 6.0.0",
  "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "portable-pty",
  "reqwest",
  "serde",

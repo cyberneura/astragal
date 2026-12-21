@@ -47,6 +47,9 @@ tab summaries and suggestions are off by default.
 - Cmd+K clears the active tab's screen and scrollback, keeping the line you are typing
   (the same as Clear Buffer in iTerm2). It does nothing while a full-screen program such
   as vim or less is showing; the scrollback is still there once you leave it
+- Cmd+Q asks before quitting (every terminal session ends with the app): a "Quit Astragal?"
+  sheet opens on the main window, and Quit or a second Cmd+Q quits. Quit Astragal in the app menu,
+  clicked with the mouse, quits at once (macOS)
 - Inline images: `imgcat` (iTerm2's inline image protocol) and SIXEL output are drawn in
   the terminal. See [Inline images](#inline-images)
 - Mouse integration toggle: the mouse button next to `+` in the tab bar of the main

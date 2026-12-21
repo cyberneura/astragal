@@ -40,6 +40,14 @@ tauri-plugin-dialog = "2"
 # Ask AI (ai.rs)。tauri が既に引いている版に合わせ、TLS は OS のもの (macOS は Security.framework、Windows は SChannel) を使う
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Already in the tree through tao; used to see ⌘Q before the menu does (src/quit.rs).
+# Only the features ⌘Q needs on top of tao's, so the lock gains no new crates
+objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSEvent", "NSResponder", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
+block2 = { version = "0.6.2", default-features = false, features = ["std"] }
+
 # ドロップしたファイルを scp で送る時に、前面の ssh の argv を読む (remote_drop.rs。macOS は sysctl)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
