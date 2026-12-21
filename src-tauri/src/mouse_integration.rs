@@ -1,16 +1,17 @@
-//! Mouse integration の ON / OFF (CYBERNEURA-DEV-1262)。
+//! Mouse integration ON / OFF (CYBERNEURA-DEV-1262).
 //!
-//! ON (既定) の時は、vim / tmux 等がマウスレポートを要求すればクリックやドラッグをアプリへ
-//! 送る (xterm の既定どおり)。OFF にするとマウスをアプリへ送らず、ドラッグで範囲選択して
-//! コピーできる。実際にマウスレポートを止めるのはフロント (`src/mouse-integration.ts`) で、
-//! ここはアプリ全体で 1 つの状態と、メニューのチェック表示を持つ。
+//! When ON (the default), clicks and drags are sent to the application when vim / tmux etc. request
+//! mouse reporting (as xterm does by default). When OFF, the mouse is not sent to the application,
+//! and dragging selects a range that can be copied. The frontend (`src/mouse-integration.ts`) is what
+//! actually stops mouse reporting; this module holds the single app-wide state and the menu check
+//! marks.
 //!
-//! 状態はメモリだけに置く (再起動すると ON に戻る)。範囲選択したい時だけ一時的に切る
-//! 使い方を想定しているため。
+//! The state is kept in memory only (it goes back to ON on restart), because the intended use is to
+//! turn it off temporarily only when you want to select a range.
 //!
-//! 切り替える経路はタブバーのボタン (`set_mouse_integration`)、トレイメニュー、
-//! macOS のアプリメニュー (View) の 3 つで、どれも `set` を通してチェック表示と
-//! 全ウインドウ (main / small) への通知を揃える。
+//! It can be toggled from three places: the tab bar button (`set_mouse_integration`), the tray menu
+//! and the macOS app menu (View). All of them go through `set`, which keeps the check marks and the
+//! notification to all windows (main / small) in sync.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -19,15 +20,15 @@ use std::sync::{
 
 use tauri::{menu::CheckMenuItem, AppHandle, Emitter, Manager, Wry};
 
-/// 状態が変わった時に全ウインドウへ送るイベント。payload は新しい状態 (bool)
+/// Event sent to all windows when the state changes. The payload is the new state (bool)
 pub const CHANGED_EVENT: &str = "mouse-integration-changed";
 
-/// トレイメニューの項目の id
+/// Id of the tray menu item
 pub const TRAY_MENU_ID: &str = "mouse_integration";
 
-/// アプリメニュー (View) の項目の id。トレイと分けてあるのは、メニューイベントのハンドラが
-/// アプリメニューとトレイメニューの両方のイベントを受けるため (同じ id だと 1 回の選択で
-/// 2 回切り替わり、元に戻ってしまう)
+/// Id of the app menu (View) item. It is separate from the tray's because the menu event handler
+/// receives events from both the app menu and the tray menu (with the same id, a single selection
+/// would toggle twice and end up back where it was)
 #[cfg(target_os = "macos")]
 pub const APP_MENU_ID: &str = "app_mouse_integration";
 
@@ -35,8 +36,8 @@ pub const MENU_LABEL: &str = "Mouse Integration";
 
 pub struct MouseIntegrationState {
     enabled: AtomicBool,
-    /// チェック表示を揃えるメニュー項目 (トレイ)。アプリメニューの項目は `set` が
-    /// `AppHandle::menu` から引く (アプリメニューは State より先に作られうるため)
+    /// Menu items whose check marks are kept in sync (tray). The app menu item is looked up by `set`
+    /// from `AppHandle::menu` (the app menu may be created before the State)
     items: Mutex<Vec<CheckMenuItem<Wry>>>,
 }
 
@@ -54,7 +55,7 @@ pub fn is_enabled(app: &AppHandle) -> bool {
         .is_none_or(|state| state.enabled.load(Ordering::SeqCst))
 }
 
-/// メニューの項目をチェック表示の同期対象に加える
+/// Adds a menu item to the items whose check mark is kept in sync
 pub fn register_item(app: &AppHandle, item: CheckMenuItem<Wry>) {
     if let Some(state) = app.try_state::<MouseIntegrationState>() {
         if let Ok(mut items) = state.items.lock() {
@@ -68,8 +69,8 @@ pub fn set(app: &AppHandle, enabled: bool) {
         return;
     };
     state.enabled.store(enabled, Ordering::SeqCst);
-    // チェック項目はクリックで自分の表示を反転させるので、選ばれた項目も含めて
-    // 全部を状態に合わせ直す
+    // A check item flips its own check mark on click, so bring all of them, including the selected one,
+    // back in line with the state
     if let Ok(items) = state.items.lock() {
         for item in items.iter() {
             let _ = item.set_checked(enabled);

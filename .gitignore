@@ -23,7 +23,7 @@ dist-ssr
 *.sln
 *.sw?
 
-# アイコンの補助スクリプト (resources/app-icons/) を動かすと出る
+# Created when running the icon helper scripts (resources/app-icons/)
 __pycache__/
 
 

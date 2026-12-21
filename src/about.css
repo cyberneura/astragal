@@ -8,7 +8,7 @@
   padding: 28px 0 20px;
 }
 
-/* 本文のブロックは中央に置き、中の文字は左揃え */
+/* Center the body block, but left-align the text inside it */
 #about-body {
   width: 300px;
   text-align: left;
@@ -29,7 +29,7 @@
   color: #9a9a9a;
 }
 
-/* ビルド日時 (ローカル時刻)。バージョンの下に小さく */
+/* Build date and time (local time). Small, below the version */
 #about-build-date {
   margin-top: 2px;
   font-size: 12px;

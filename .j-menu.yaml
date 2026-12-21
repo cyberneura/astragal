@@ -1,32 +1,32 @@
-# j-menu (https://github.com/cyberneura/j-menu) 用のメニュー定義。
+# Menu definitions for j-menu (https://github.com/cyberneura/j-menu).
 #
-# 各エントリのコマンドは、j-menu が組み立てて**呼び出し元のシェルで eval される**。
-# そのため、複数手順は必ず `&&` で繋いで fail-fast にすること (j-menu は
-# リストの各行を改行で連結するだけで、`set -e` も `&&` も足さない)。
-# 先頭に `set -e` を置く手もあるが、errexit が対話シェルに残って以後の
-# タイポでシェルごと落ちるので使わない。
-# `cd` を含むものはサブシェルで囲み、実行後に作業ディレクトリを動かさない。
+# Each entry's command is assembled by j-menu and **eval'd in the calling shell**.
+# So always chain multiple steps with `&&` to fail fast (j-menu only joins the lines of
+# a list with newlines and adds neither `set -e` nor `&&`).
+# Putting `set -e` at the top is an option, but errexit would stay in the interactive shell
+# and a later typo would take the whole shell down, so it is not used.
+# Wrap anything containing `cd` in a subshell so the working directory does not change afterwards.
 #
-# パッケージマネージャは pnpm (pnpm-lock.yaml)。
+# The package manager is pnpm (pnpm-lock.yaml).
 menu:
-  - title: 開発サーバーを起動
+  - title: Start the dev server
     help: >
-      vite の dev サーバー (localhost:1420) を立ててから Tauri のネイティブウインドウを開く。
-      **この URL を普通のブラウザで開いても使えない。** フロントは Tauri の IPC (invoke) 越しに
-      ターミナルの pty を触るので、IPC の無いブラウザでは何も動かない。
-      見た目の確認もネイティブウインドウ側で行うこと。
-      Rust 側を触った場合は自動で再ビルドされるぶん、初回起動より時間がかかる。
-      終了は Ctrl-C。
+      Starts the vite dev server (localhost:1420), then opens the Tauri native window.
+      **Opening this URL in an ordinary browser does not work.** The front end talks to the
+      terminal's pty over Tauri IPC (invoke), so nothing works in a browser without IPC.
+      Check the look in the native window as well.
+      If you changed the Rust side it is rebuilt automatically, so it takes longer than the first start.
+      Quit with Ctrl-C.
     shell: ( cd "$(git rev-parse --show-toplevel)" && npm run tauri dev )
 
-  - title: ビルド (.app と dmg)
+  - title: Build (.app and dmg)
     help: >
-      フロントを dist へ吐いてから .app と dmg を作る。
-      成果物: src-tauri/target/release/bundle/
-      **署名されない。** tauri.conf.json に signingIdentity が無く、env でも渡していないので
-      ad-hoc 署名になる。この dmg を他人の Mac に配ると Gatekeeper に弾かれるので、
-      手元で動かして確かめる用と割り切ること。
-      **universal でもない** — `--target` を渡していないのでホストアーキ 1 つぶんだけ。
+      Builds the front end into dist, then makes the .app and dmg.
+      Output: src-tauri/target/release/bundle/
+      **It is not signed.** tauri.conf.json has no signingIdentity and none is passed via env, so
+      it gets an ad-hoc signature. Gatekeeper blocks this dmg on other people's Macs, so treat
+      it as something to run and check on your own machine only.
+      **It is not universal either** — no `--target` is passed, so it is for the host architecture only.
     shell: ( cd "$(git rev-parse --show-toplevel)" && npm run tauri build )
 
   - title: Build and install locally
@@ -36,32 +36,32 @@ menu:
       Running terminal sessions stay open; restart Astragal when ready to use the new build.
     shell: pnpm deploy:local
 
-  - title: ビルド済みのアプリを起動
+  - title: Launch the built app
     help: >
-      ランチャースクリプト経由で Astragal.app を開く。
-      スクリプトが src-tauri/target/release/bundle/macos/Astragal.app を探し、
-      無ければ「先にビルドしろ」と言って終わる (debug 側のバンドルもフォールバックで拾う)。
-      **上のビルドで作った版が起動する** — 開発サーバーの方ではないので、
-      直近の変更を見たいなら先にビルドし直すこと。
+      Opens Astragal.app through the launcher script.
+      The script looks for src-tauri/target/release/bundle/macos/Astragal.app and,
+      if it is missing, says "build it first" and exits (it also falls back to the debug bundle).
+      **This launches the version made by the build above** — not the dev server, so
+      rebuild first if you want to see your latest changes.
     shell: ( cd "$(git rev-parse --show-toplevel)" && ./astragal )
 
-  - title: フロントの型チェックとビルド
+  - title: Type-check and build the front end
     help: >
-      tsc → vite build を流す。TS だけ直した時に、Rust の再ビルドを待たずに
-      型エラーだけ潰したい時用。`npm run tauri build` も内部でこれを呼んでいるので、
-      ここが通らなければアプリのビルドも通らない。
+      Runs tsc → vite build. For when you changed only TS and want to clear the type errors
+      without waiting for a Rust rebuild. `npm run tauri build` calls this internally too, so
+      if this fails the app build fails as well.
     shell: ( cd "$(git rev-parse --show-toplevel)" && npm run build )
 
-  - title: Rust のチェック
+  - title: Check the Rust code
     help: >
-      コード生成なしでコンパイルエラーだけ見る。バイナリを作らないぶん
-      `tauri build` よりずっと速いので、Rust 側を触った後の第一段階に使う。
-      cargo は src-tauri で走らせる必要があるのでサブシェルで cd する。
+      Looks only for compile errors, without code generation. It builds no binary, so it is much
+      faster than `tauri build`; use it as the first step after touching the Rust side.
+      cargo has to run in src-tauri, so it cds there in a subshell.
     shell: ( cd "$(git rev-parse --show-toplevel)/src-tauri" && cargo check )
 
-  - title: ランチャーの man を読む
+  - title: Read the launcher's man page
     help: >
-      astragal(1) を表示する。**`man astragal` では引けない** —
-      man page をどこにもインストールしていないので、リポジトリ内のファイルを直接渡す。
-      ランチャーが受けるサブコマンド (open / small / hide) の説明はここにしか無い。
+      Shows astragal(1). **`man astragal` does not find it** —
+      the man page is not installed anywhere, so the file in the repository is passed directly.
+      The subcommands the launcher accepts (open / small / hide) are documented only here.
     shell: man "$(git rev-parse --show-toplevel)/astragal.1"

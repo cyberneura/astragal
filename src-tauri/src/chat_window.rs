@@ -1,19 +1,20 @@
 use std::sync::Mutex;
 use tauri::{LogicalSize, Manager, WebviewWindow};
 
-/// チャットペインを開いている間だけ Some。中身は開いた時に実際に広げた幅で、閉じる時はちょうど
-/// その分だけ狭める。閉じる時のチャットの幅 (CSS で縮んだ幅やドラッグ後の幅) を使うと、
-/// 開いた時と基準が揃わず、開閉を繰り返すたびにウインドウの幅がずれていく
+/// Some only while the chat pane is open. It holds the width actually added when it was opened, and closing
+/// narrows by exactly that much. Using the chat's width at close time (shrunk by CSS or changed by dragging)
+/// would not match the basis used when opening, and the window width would drift with every open and close
 #[derive(Default)]
 pub struct ChatWindowState(Mutex<Option<f64>>);
 
-/// チャットを閉じる時にこれより狭くしない。tauri.conf.json の minWidth と揃える
+/// Do not narrow below this when closing the chat. Keep in sync with minWidth in tauri.conf.json
 const MIN_WINDOW_WIDTH: f64 = 480.0;
 
-/// チャットペインの開閉に合わせてウインドウの幅を変える。開く時は `width` (チャットの幅) だけ
-/// 広げ (画面の幅まで)、閉じる時は開いた時に広げた分だけ狭めて、開く前の幅に戻す。
-/// 開いている間の境界線のドラッグはウインドウの中の配分だけを変える。`width` は開く時だけ使う。
-/// 最大化・フルスクリーン中は幅を変えない (その間に開いたら、閉じる時も狭めない)。
+/// Changes the window width as the chat pane opens and closes. Opening widens it by `width` (the chat's
+/// width, up to the screen width), and closing narrows it by exactly what opening added, returning it to the
+/// width before opening. Dragging the divider while open only changes the split inside the window. `width`
+/// is only used when opening. The width is not changed while maximized or full screen (if the pane was
+/// opened then, closing does not narrow it either).
 #[tauri::command]
 pub fn set_chat_open(window: WebviewWindow, open: bool, width: f64) -> Result<(), String> {
     if window.label() != "main" {

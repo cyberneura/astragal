@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 配布物に含まれる依存ライブラリのライセンスを THIRD-PARTY-NOTICES.txt に書き出す。
-# `pnpm notices` から呼ばれる。依存を足したり上げたりしたら流し直してコミットする
-# (lib.rs のテストが、直接依存がこのファイルに載っているかを見る)。
+# Writes the licenses of the dependencies shipped in the distribution to THIRD-PARTY-NOTICES.txt.
+# Called from `pnpm notices`. Re-run it and commit the result whenever you add or upgrade a
+# dependency (a test in lib.rs checks that every direct dependency is listed in this file).
 #
-# Rust 側は cargo-about (`cargo install cargo-about --locked --features cli`)、
-# 設定は src-tauri/about.toml、書式は src-tauri/about.hbs。
-# npm 側は package.json の dependencies (vite が bundle する runtime 依存) だけを
-# node_modules から読む。devDependencies は配布物に入らないので載せない。
+# The Rust side uses cargo-about (`cargo install cargo-about --locked --features cli`),
+# configured by src-tauri/about.toml with the template src-tauri/about.hbs.
+# The npm side reads only the package.json dependencies (runtime dependencies that vite bundles)
+# from node_modules. devDependencies are not in the distribution, so they are not listed.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -22,8 +22,8 @@ if [ ! -d node_modules ]; then
   exit 1
 fi
 
-# 同じディレクトリに作る。別ファイルシステムの /tmp からの mv はコピーになり、途中で
-# 止まると壊れた出力が残る
+# Create it in the same directory. An mv from /tmp on another filesystem becomes a copy, and if
+# it stops partway a broken output is left behind
 TMP=$(mktemp "${OUT}.XXXXXX")
 trap 'rm -f "$TMP"' EXIT
 
@@ -51,7 +51,7 @@ for (const name of deps.sort()) {
   const dir = path.join("node_modules", name);
   const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
   const repo = typeof pkg.repository === "string" ? pkg.repository : pkg.repository?.url;
-  // LICENSE.spdx のような SPDX のメタデータは本文ではないので除く
+  // SPDX metadata such as LICENSE.spdx is not license text, so skip it
   const files = fs
     .readdirSync(dir)
     .filter((f) => /^(LICEN[CS]E|COPYING|NOTICE)/i.test(f) && !/\.spdx$/i.test(f))
@@ -63,7 +63,7 @@ for (const name of deps.sort()) {
   console.log(`  ${name} ${pkg.version}${repo ? ` (${repo})` : ""}`);
   console.log("");
   if (files.length === 0) {
-    // 本文が同梱されていない package。表記と配布元だけ残す
+    // A package that does not ship its license text. Keep only the license name and the source
     console.log("The package does not ship its license text; see the repository above.");
     console.log("");
     continue;
@@ -83,7 +83,7 @@ NODE
 
 HEADER
 
-  # --fail: ライセンスを特定できない crate があれば警告で省略せず失敗させる
+  # --fail: if a crate's license cannot be identified, fail instead of skipping it with a warning
   cargo about generate --manifest-path src-tauri/Cargo.toml --locked --fail src-tauri/about.hbs
 } > "$TMP"
 

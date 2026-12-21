@@ -13,7 +13,7 @@ const root = await fs.mkdtemp(path.join(os.tmpdir(), 'astragal-agent-test-'));
 let child;
 let deadline;
 try {
-  // エンジン (vendor/beckwell-ai-chat) は TS のまま読む (node --experimental-strip-types)
+  // Load the engine (vendor/beckwell-ai-chat) as TS (node --experimental-strip-types)
   const { createProtocol } = await import('../src/chat/agents.ts');
   const items = [];
   let readyResolve, doneResolve, failed = '', workingDirectory = '';

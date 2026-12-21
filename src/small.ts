@@ -11,17 +11,17 @@ const terminalsContainer = document.getElementById("terminals")!;
 const arrow = document.getElementById("arrow")!;
 
 /**
- * 吹き出しのツノをトレイアイコンに合わせる (位置は Rust が実測する)。
+ * Align the popover's arrow with the tray icon (Rust measures the position).
  *
- * macOS はメニューバーの下に出るのでツノは上辺。Windows でタスクバーが下端にある時は
- * アイコンの上に出るので、ツノを下辺に付けて下向きにする (`side: "above"`)。
+ * On macOS it appears below the menu bar, so the arrow is on the top edge. On Windows with the taskbar at
+ * the bottom it appears above the icon, so the arrow goes on the bottom edge pointing down (`side: "above"`).
  *
- * イベントは show() より前に送られるが、webview への配送は非同期なので
- * 表示より遅れて届くことがある。前回の位置に出してから飛ぶのを避けるため、
- * ツノは値が届くまで描かず、隠れた時点で消す。
+ * The event is sent before show(), but delivery to the webview is asynchronous, so it can
+ * arrive after the window is shown. To avoid appearing at the previous position and then jumping,
+ * the arrow is not drawn until the value arrives, and is removed when the window is hidden.
  */
 async function trackAnchor(): Promise<void> {
-  // 素の listen() は target を Any で登録してしまい、emit_to の絞り込みが効かない
+  // The bare listen() registers the target as Any, so emit_to's filtering would not apply
   await getCurrentWebviewWindow().listen<{ arrow_x: number; side: "below" | "above" }>(
     "small-window-anchor",
     ({ payload }) => {
@@ -31,12 +31,12 @@ async function trackAnchor(): Promise<void> {
     },
   );
 
-  // 起動直後、購読より先に表示された回のイベントは取りこぼしている。
-  // 表示中なら送り直してもらう。
+  // Events for a show that happened right after startup, before subscribing, have been missed.
+  // If it is visible, ask for them to be sent again.
   await invoke("request_small_anchor");
 
-  // 隠れたことを検知できない環境では、次の表示で位置が届くまで前回のツノが
-  // 残るだけなので、取れなくても実害は無い。
+  // Where hiding cannot be detected, the previous arrow only remains until the position arrives on the
+  // next show, so failing to get this does no real harm.
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       arrow.classList.remove("anchored");
@@ -45,8 +45,8 @@ async function trackAnchor(): Promise<void> {
 }
 
 window.addEventListener("load", async () => {
-  // ツノはターミナルの起動に必須ではないので、失敗しても初期化は続ける。
-  // 位置が二度と届かなくなるため、この時だけは既定位置のツノを出しておく。
+  // The arrow is not required to start the terminal, so initialization continues even if this fails.
+  // The position would never arrive again, so only in this case show the arrow at its default position.
   try {
     await trackAnchor();
   } catch (e) {

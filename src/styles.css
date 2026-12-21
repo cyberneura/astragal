@@ -16,9 +16,9 @@
 }
 
 :root {
-  /* ターミナルの実際の背景色。起動時に JS がテーマの値で上書きする。
-     余りの数ピクセルやスクロールバーの溝が別の色で浮かないよう、
-     ウインドウ全体をこの色で塗る */
+  /* The terminal's actual background color. JS overwrites it with the theme's value at startup.
+     The whole window is painted this color so that the leftover few pixels and the scrollbar track
+     do not stand out in a different color */
   --terminal-background: #111111;
 
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
@@ -26,8 +26,8 @@
   line-height: 1.4;
   color: #e6e6e6;
   background-color: var(--terminal-background);
-  /* これが無いとネイティブのスクロールバーが明色で描かれ、
-     右端に白い帯が出る (scrollbar-width 指定時は ::-webkit-scrollbar-* が効かない) */
+  /* Without this the native scrollbar is drawn in a light color,
+     leaving a white strip at the right edge (with scrollbar-width set, ::-webkit-scrollbar-* has no effect) */
   color-scheme: dark;
   overflow: hidden;
   user-select: none;
@@ -62,15 +62,15 @@ html, body {
   padding: 0 8px 0 0;
 }
 
-/* 信号機ボタン (titleBarStyle: Overlay で webview に重なる) の退避場所 */
+/* Space reserved for the traffic-light buttons (they overlap the webview with titleBarStyle: Overlay) */
 #traffic-light-space {
   width: 78px;
   align-self: stretch;
   flex-shrink: 0;
 }
 
-/* Windows は OS のタイトルバーが webview の外に付くので、退避場所もタイトルも要らない
-   (タイトルは OS のタイトルバーに出る) */
+/* On Windows the OS title bar sits outside the webview, so neither the reserved space nor the title is needed
+   (the title appears in the OS title bar) */
 .platform-windows #traffic-light-space,
 .platform-windows #app-title {
   display: none;
@@ -94,7 +94,7 @@ html, body {
 #tabs {
   display: flex;
   align-items: center;
-  /* 伸ばさない。余白は drag-space に渡してウインドウを掴めるようにする */
+  /* Do not stretch. The leftover space goes to drag-space so the window can be grabbed */
   flex: 0 1 auto;
   overflow-x: auto;
   gap: 2px;
@@ -135,7 +135,7 @@ html, body {
   align-items: center;
   gap: 10px;
   height: 24px;
-  /* 右は閉じるボタンが端に寄るよう詰める */
+  /* Tighten the right side so the close button sits at the edge */
   padding: 0 4px 0 12px;
   background: #2a2a2a;
   border: none;
@@ -157,7 +157,7 @@ html, body {
   color: #e6e6e6;
 }
 
-/* 分割時、フォーカス中ではない別のペインに出ているタブ */
+/* When split: a tab shown in a pane other than the focused one */
 .tab-button.in-pane {
   color: #c8c8c8;
   box-shadow: inset 0 -2px 0 #4d4d4d;
@@ -197,8 +197,8 @@ html, body {
   font-size: 11px;
   line-height: 1;
   color: #9a9a9a;
-  /* ホバー時だけ見せる。display ではなく opacity なのは、タブ幅が変わって
-     隣のタブがずれないようにするため */
+  /* Shown only on hover. opacity rather than display, so the tab width does not change
+     and shift the neighboring tabs */
   opacity: 0;
   transition: opacity 0.1s;
 }
@@ -235,7 +235,7 @@ html, body {
   background: #3a3a3a;
 }
 
-/* Mouse integration (mouse-integration.ts)。OFF の時は斜線を引き、色で状態が分かるようにする */
+/* Mouse integration (mouse-integration.ts). Struck through when OFF, so the color shows the state */
 #mouse-toggle .mouse-off-slash {
   display: none;
 }
@@ -253,8 +253,8 @@ html, body {
   outline-offset: 2px;
 }
 
-/* ウインドウを掴む領域。ドラッグ判定はイベントの target 自身に
-   data-tauri-drag-region が要るので、バーの高さまで伸ばす */
+/* Area for grabbing the window. Drag detection needs data-tauri-drag-region on the event target
+   itself, so it is stretched to the bar's height */
 #drag-space {
   flex: 1 1 auto;
   align-self: stretch;
@@ -263,16 +263,17 @@ html, body {
 
 /* ── Tab Summary Bar (tab_summary.display: bar) ───────────────────────────── */
 
-/* タブバーの直下の 2 行。要約の長さで高さを変えず、内側のテキストを天地中央に置く。 */
+/* Two lines directly below the tab bar. The height does not change with the summary's length;
+   the text inside is centered vertically. */
 #tab-summary-bar {
   display: flex;
   align-items: center;
-  height: 33px; /* 2 行 + border-bottom */
+  height: 33px; /* 2 lines + border-bottom */
   line-height: 16px;
   padding: 0 12px;
   flex-shrink: 0;
   overflow: hidden;
-  overflow-wrap: anywhere; /* 長いパス等でも折り返して ellipsis まで届かせる */
+  overflow-wrap: anywhere; /* Wrap even long paths so the ellipsis is reached */
   font-size: 11px;
   color: #9a9a9a;
   background: var(--terminal-background);
@@ -286,7 +287,7 @@ html, body {
   width: 100%;
   min-width: 0;
   overflow: hidden;
-  /* 上下の padding は付けない。省略した 3 行目が padding 内に描かれるため。 */
+  /* No top / bottom padding. The truncated third line would be drawn inside the padding. */
 }
 
 #tab-summary-bar.empty {
@@ -303,7 +304,7 @@ html, body {
   background: var(--terminal-background);
 }
 
-/* 位置と大きさは tabs.ts がペインのスロットに合わせて % で書き込む */
+/* tabs.ts writes the position and size in % to match the pane's slot */
 .terminal-container {
   position: absolute;
   top: 0;
@@ -314,8 +315,8 @@ html, body {
 
 /* ── Panes (CYBERNEURA-DEV-1477) ──────────────────────────────────────────── */
 
-/* スロットごとの枠。ターミナルの上に重ねる。ターミナルがいる間はクリックを素通しし、
-   空のペインの時だけ案内を出してクリックを受ける */
+/* A frame per slot, overlaid on the terminal. While a terminal is present clicks pass through;
+   only for an empty pane it shows a hint and receives clicks */
 .pane {
   position: absolute;
   z-index: 1;
@@ -351,12 +352,12 @@ html, body {
   overflow: auto;
 }
 
-/* 起動に失敗した理由が出ている時は案内を重ねない */
+/* Do not overlay the hint while the reason for a failed start is shown */
 .pane:has(> .startup-error) > .pane-hint {
   display: none;
 }
 
-/* 区切り線は右と下だけに引く (隣り合うペインで二重にならないように) */
+/* Draw dividers only on the right and bottom (so adjacent panes do not double them) */
 #terminals.split .pane:not(.last-col) {
   border-right: 1px solid #2a2a2a;
 }
@@ -374,8 +375,8 @@ html, body {
   padding: 4px;
 }
 
-/* xterm.css が背景を #000 で塗るので、ターミナルの色に戻す。
-   スクロールバーの溝もこの色にして、右端に別色の帯が出ないようにする */
+/* xterm.css paints the background #000, so restore the terminal's color.
+   The scrollbar track gets this color too, so no differently colored strip appears at the right edge */
 .terminal-container .xterm-viewport {
   background-color: var(--terminal-background);
   scrollbar-width: thin;
@@ -401,8 +402,8 @@ html, body {
 
 /* ── Search Bar (Cmd+F) ───────────────────────────────────────────────────── */
 
-/* ターミナルの右上に重ねる。#terminals が position: relative */
-/* 分割時はフォーカス中のペインの角に出す (--pane-* は tabs.ts が書き込む) */
+/* Overlaid at the top right of the terminal. #terminals is position: relative */
+/* When split, shown at the corner of the focused pane (tabs.ts writes --pane-*) */
 #search-bar {
   position: absolute;
   top: calc(var(--pane-top, 0%) + 6px);
@@ -418,7 +419,7 @@ html, body {
   box-shadow: 0 2px 8px rgb(0 0 0 / 40%);
 }
 
-/* display: flex が hidden 属性の display: none に勝ってしまうので戻す */
+/* display: flex would beat the hidden attribute's display: none, so restore it */
 #search-bar[hidden] {
   display: none;
 }
@@ -434,7 +435,7 @@ html, body {
   font: inherit;
   font-size: 12px;
   outline: none;
-  /* 全体の user-select: none を継ぐと WebKit では入力欄の文字を選択できなくなる */
+  /* Inheriting the global user-select: none makes text in the input unselectable in WebKit */
   user-select: text;
   -webkit-user-select: text;
 }
@@ -508,7 +509,7 @@ html, body {
   font: inherit;
   font-size: 13px;
   outline: none;
-  /* 全体の user-select: none を継ぐと WebKit では入力欄の文字を選択できなくなる */
+  /* Inheriting the global user-select: none makes text in the input unselectable in WebKit */
   user-select: text;
   -webkit-user-select: text;
 }
@@ -526,7 +527,7 @@ html, body {
   color: #9a9a9a;
   font-size: 11px;
   white-space: pre-wrap;
-  /* エラーの文面をコピーできるように */
+  /* So the error text can be copied */
   user-select: text;
   -webkit-user-select: text;
 }
@@ -541,7 +542,7 @@ html, body {
 
 /* ── Drop to Remote (scp) ─────────────────────────────────────────────────── */
 
-/* ssh で繋いでいるタブにファイルをドラッグしている間、ターミナル全体に重ねる */
+/* Overlaid on the whole terminal while dragging files onto a tab connected over ssh */
 #drop-zone {
   position: absolute;
   top: calc(var(--pane-top, 0%) + 6px);
@@ -640,7 +641,7 @@ html, body {
   font-family: ui-monospace, Menlo, monospace;
   font-size: 12px;
   outline: none;
-  /* 全体の user-select: none を継ぐと WebKit では入力欄の文字を選択できなくなる */
+  /* Inheriting the global user-select: none makes text in the input unselectable in WebKit */
   user-select: text;
   -webkit-user-select: text;
 }
@@ -653,7 +654,7 @@ html, body {
   color: #9a9a9a;
   font-size: 11px;
   white-space: pre-wrap;
-  /* エラーの文面をコピーできるように */
+  /* So the error text can be copied */
   user-select: text;
   -webkit-user-select: text;
 }
@@ -703,7 +704,7 @@ html, body {
 
 .startup-error,
 .empty-notice {
-  /* 空のペインの枠 (.pane) より手前に出して、選択してコピーできるようにする */
+  /* Shown above the empty pane's frame (.pane) so it can be selected and copied */
   position: relative;
   z-index: 2;
   padding: 16px;
@@ -711,12 +712,12 @@ html, body {
   font-family: ui-monospace, Menlo, monospace;
   font-size: 12px;
   white-space: pre-wrap;
-  /* 原因をコピーして報告できるように、全体の user-select: none を解除する */
+  /* Undo the global user-select: none so the cause can be copied and reported */
   user-select: text;
   -webkit-user-select: text;
 }
 
-/* シェルが終了してタブが無くなっただけで、異常ではない */
+/* The shell just exited and the tab went away; nothing is wrong */
 .empty-notice {
   color: #9a9a9a;
 }
@@ -727,7 +728,7 @@ html, body {
   background: #3a4a6b;
 }
 
-/* ── 次のコマンドの提案 (↓、CYBERNEURA-DEV-1393) ─────────────────────────── */
+/* ── Next-command suggestion (↓, CYBERNEURA-DEV-1393) ─────────────────────── */
 
 #command-suggest-status {
   position: absolute;
@@ -757,8 +758,8 @@ html, body {
 
 /* ── Tab Tooltip (tab-tooltip.ts) ─────────────────────────────────────────── */
 
-/* タブの直下に出す吹き出し。left / top / --arrow-x は tab-tooltip.ts が置く。
-   位置を測れるよう display は常に block のまま、opacity と visibility で出し入れする */
+/* A bubble shown directly below the tab. tab-tooltip.ts sets left / top / --arrow-x.
+   display stays block so the position can be measured; it is shown and hidden with opacity and visibility */
 #tab-tooltip {
   position: fixed;
   z-index: 1000;
@@ -771,10 +772,11 @@ html, body {
   color: #e6e6e6;
   font-size: 11px;
   line-height: 16px;
-  /* 行数は切らない (要約が無い時は -e のコマンドの全文を出すので、全部読めるように) */
+  /* No line limit (without a summary it shows the full -e command, so all of it should be readable) */
   white-space: normal;
   overflow-wrap: anywhere;
-  /* 吹き出しの上にポインターを移しても消える。下はターミナルなので、吹き出しにクリックを取らせない */
+  /* It disappears even when the pointer moves onto the bubble. The terminal is below, so the bubble
+     takes no clicks */
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
@@ -795,7 +797,8 @@ html, body {
     visibility 0s;
 }
 
-/* 上向きの矢印。枠線の色の三角の上に背景色の三角を 1px ずらして重ね、枠線を続けて見せる */
+/* Upward arrow. A background-colored triangle is laid 1px off over a border-colored one so the
+   border looks continuous */
 #tab-tooltip::before,
 #tab-tooltip::after {
   content: "";

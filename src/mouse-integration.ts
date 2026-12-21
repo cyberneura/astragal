@@ -1,9 +1,9 @@
-// Mouse integration の ON / OFF (CYBERNEURA-DEV-1262)。
+// Mouse integration ON / OFF (CYBERNEURA-DEV-1262).
 //
-// 状態はアプリ全体で 1 つで、Rust (`mouse_integration.rs`) が持つ。タブバーのボタン・
-// トレイメニュー・アプリメニュー (macOS の View) のどこから切り替えても、Rust が
-// `mouse-integration-changed` を全ウインドウへ送り、ここで全タブに反映する。
-// マウスレポートとホイールの止め方は `mouse-gate.ts`。
+// There is one state for the whole app, held by Rust (`mouse_integration.rs`). Whether it is toggled from the
+// tab bar button, the tray menu or the app menu (View on macOS), Rust sends
+// `mouse-integration-changed` to all windows, and it is applied to every tab here.
+// How mouse reports and the wheel are stopped is in `mouse-gate.ts`.
 
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -18,18 +18,18 @@ const terminals = new Set<Terminal>();
 let button: HTMLButtonElement | null = null;
 
 /**
- * Option+クリックで xterm がカーソル移動の矢印キーを pty へ送るのを、OFF の間は止める。
- * xterm は mouseup のたびにこのオプションを読むので、切り替えはすぐ効く。
- * ON の時の true は xterm の既定値。startSession でこのオプションを設定するようにしたら、ここも合わせる
+ * While OFF, stop xterm from sending cursor-moving arrow keys to the pty on Option+click.
+ * xterm reads this option on every mouseup, so toggling takes effect immediately.
+ * true when ON is xterm's default. If startSession ever sets this option, change this to match
  */
 function applyAltClick(terminal: Terminal): void {
   terminal.options.altClickMovesCursor = enabled;
 }
 
-/** タブの端末を ON / OFF の対象にする。open() の後に呼ぶ */
+/** Make a tab's terminal subject to ON / OFF. Call after open() */
 export function attachMouseIntegration(terminal: Terminal): IDisposable {
-  // この 2 つは公開 API だけで動くので、下の MouseGate が付けられなくても、スクロールバックの無い
-  // バッファのホイールと Option+クリックは止まる (アプリが要求したマウスレポートまでは止められない)
+  // These two work with the public API alone, so even if the MouseGate below cannot be attached, the wheel
+  // in a buffer without scrollback and Option+click are stopped (mouse reports the app requested are not)
   const releaseWheel = attachWheelGuard(terminal, () => enabled);
   applyAltClick(terminal);
   terminals.add(terminal);
@@ -37,7 +37,7 @@ export function attachMouseIntegration(terminal: Terminal): IDisposable {
     releaseWheel();
     terminals.delete(terminal);
   };
-  // xterm の非公開の CoreMouseService。形が想定と違えば MouseGate.attach が null を返す
+  // xterm's private CoreMouseService. If its shape is not as expected, MouseGate.attach returns null
   const service = (terminal as unknown as { _core?: { coreMouseService?: unknown } })._core?.coreMouseService;
   const gate = MouseGate.attach(service, enabled);
   if (!gate) {
@@ -78,20 +78,21 @@ const MOUSE_ICON =
   '<path class="mouse-off-slash" d="M2 14L14 2"/></svg>';
 
 /**
- * 状態を Rust から読み、変更の通知を購読する。ボタン (main と small のタブバー) は切り替えに使う
+ * Read the state from Rust and subscribe to changes. The buttons (in main's and small's tab bars) toggle it
  */
 export async function initMouseIntegration(toggle: HTMLButtonElement | null): Promise<void> {
   button = toggle;
   if (button) {
     button.innerHTML = MOUSE_ICON;
-    // 押しても端末の入力欄からフォーカスを奪わない。奪うと、端末をクリックし直すまでキーがシェルへ届かない
+    // Do not take focus away from the terminal's input on press. If it did, keys would not reach the
+    // shell until the terminal was clicked again
     button.addEventListener("mousedown", (e) => e.preventDefault());
     button.addEventListener("click", () => {
       invoke("set_mouse_integration", { enabled: !enabled }).catch(console.error);
     });
   }
-  // 素の listen() ではなくウインドウの listen を使うのは他の購読と揃えるため。
-  // Rust は emit (全ターゲット) で送るので、どちらでも届く
+  // The window's listen is used instead of the bare listen() to match the other subscriptions.
+  // Rust sends with emit (all targets), so it arrives either way
   await getCurrentWebviewWindow().listen<boolean>(CHANGED_EVENT, ({ payload }) => apply(payload));
   try {
     apply(await invoke<boolean>("mouse_integration"));

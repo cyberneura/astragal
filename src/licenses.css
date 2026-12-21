@@ -13,7 +13,7 @@
   color: #c8c8c8;
 }
 
-/* 本文は長いので、この要素だけをスクロールさせる (styles.css は overflow を隠す) */
+/* The text is long, so scroll only this element (styles.css hides overflow) */
 #licenses-text {
   flex: 1;
   min-height: 0;

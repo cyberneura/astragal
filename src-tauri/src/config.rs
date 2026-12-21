@@ -1,8 +1,8 @@
-//! `~/.config/astragal/config.yaml` の読み込み。
+//! Loading `~/.config/astragal/config.yaml`.
 //!
-//! `config_override_command:` が書かれていれば、その行を argv に分解して実行し、
-//! 標準出力の YAML を設定ツリーへ再帰マージする (queryfolio と同じ機構)。
-//! 1Password 等から設定を引くための口で、シェルを介さずに実行する。
+//! If `config_override_command:` is set, the line is split into argv and run, and the YAML on its
+//! standard output is merged recursively into the config tree (the same mechanism as queryfolio).
+//! It is the hook for pulling settings from 1Password and the like, and runs without a shell.
 
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
@@ -14,36 +14,37 @@ use std::time::{Duration, Instant};
 
 pub const CONFIG_OVERRIDE_COMMAND_KEY: &str = "config_override_command";
 
-/// config_override_command の実行タイムアウト。
-/// 1Password の認証待ちで無限ハングするとアプリが永久に起動しないため必須。
+/// Timeout for running config_override_command.
+/// Required: if it hung forever waiting on 1Password authentication, the app would never start.
 const OVERRIDE_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// 設定ファイルの場所を差し替える環境変数 (開発・検証用)。
+/// Environment variable that replaces the location of the config file (for development and testing).
 const CONFIG_PATH_ENV: &str = "ASTRAGAL_CONFIG";
 
-/// Nerd Font には CJK グリフが無いため、フォールバックに CJK フォントを置く。
-/// Menlo / Hiragino Sans は macOS、Cascadia Mono / Consolas / MS Gothic は Windows 用。
-/// 無いフォントは飛ばされるので、両方を 1 本の列に並べている。
+/// Nerd Fonts have no CJK glyphs, so CJK fonts are placed as fallbacks.
+/// Menlo / Hiragino Sans are for macOS, Cascadia Mono / Consolas / MS Gothic for Windows.
+/// Fonts that are not installed are skipped, so both sets are put in a single list.
 const DEFAULT_FONT_FAMILY: &str = "'RobotoMono Nerd Font', 'Roboto Mono', Menlo, \
      'Cascadia Mono', Consolas, 'Hiragino Sans', 'MS Gothic', monospace";
 
-/// Windows で shell.command を書かなかった時に起動するシェル。Windows 10 / 11 に
-/// 必ず入っている Windows PowerShell にする (PowerShell 7 の pwsh.exe は別途
-/// インストールが要る)。
+/// The shell started on Windows when shell.command is not set. It is Windows PowerShell, which
+/// is always present on Windows 10 / 11 (PowerShell 7's pwsh.exe needs a separate
+/// installation).
 const WINDOWS_DEFAULT_SHELL: &str = "powershell.exe";
 
-/// Ask AI の既定モデル。短い 1 行を返すだけなので effort は low にして待ち時間を詰める。
-/// 速さを優先したければ `ai.model: claude-haiku-4-5` と `ai.effort: ""` を書く。
+/// Default model for Ask AI. It only returns one short line, so effort is low to cut the wait.
+/// To favor speed, write `ai.model: claude-haiku-4-5` and `ai.effort: ""`.
 pub(crate) const DEFAULT_AI_MODEL: &str = "claude-opus-5";
 const DEFAULT_AI_EFFORT: &str = "low";
-/// `ai_tools.anthropic.api_key` が空の時に読む環境変数。
+/// Environment variable read when `ai_tools.anthropic.api_key` is empty.
 const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
-/// `ai_tools.openai.api_key` が空の時に読む環境変数。
+/// Environment variable read when `ai_tools.openai.api_key` is empty.
 const OPENAI_API_KEY_ENV: &str = "OPENAI_API_KEY";
-/// タブ名と要約を作り直す最短の間隔の既定値 (秒)。CLI の provider は 1 回に数秒〜数十秒
-/// かかり、サブスクリプションの利用枠も食うので、出力が続くタブでも詰めすぎない。
+/// Default shortest interval (seconds) between regenerating a tab's name and summary. A CLI provider
+/// takes several to tens of seconds per call and uses up the subscription's quota, so even a tab
+/// that keeps printing is not summarized too often.
 const DEFAULT_TAB_SUMMARY_INTERVAL_SECS: u64 = 120;
-/// 間隔の下限 (秒)。0 や 1 を書かれて出力のたびに CLI が起動するのを防ぐ。
+/// Lower bound of the interval (seconds). Keeps a 0 or 1 from starting the CLI on every output.
 pub(crate) const MIN_TAB_SUMMARY_INTERVAL_SECS: u64 = 15;
 
 pub(crate) const MAIN_WINDOW_DEFAULT: ResolvedWindow = ResolvedWindow {
@@ -218,7 +219,7 @@ pub(crate) const CONFIG_TEMPLATE: &str = r##"# Astragal config file
 # config_override_command: op read "op://development/astragal/config-yaml"
 "##;
 
-// ── 設定ツリー ───────────────────────────────────────────────────────────────
+// ── Config tree ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -229,7 +230,7 @@ pub struct Config {
     pub window: WindowsConfig,
     pub hotkeys: HotkeyConfig,
     pub panes: PanesConfig,
-    /// xterm の theme にそのまま渡す。既定テーマの上にキー単位で被せる。
+    /// Passed as-is to xterm's theme. Overlaid key by key on top of the default theme.
     pub theme: BTreeMap<String, String>,
     pub ai_tools: AiToolsConfig,
     pub ai: AiConfig,
@@ -238,10 +239,11 @@ pub struct Config {
     pub agent_chat: AgentChatConfig,
 }
 
-/// AI ツールの設定 (Settings の Available AI Tools)。Ask AI・タブ要約・コマンド提案・
-/// Agent chat は、ここで有効なツールから選ぶ。API キーと CLI のパスはここだけに置く。
+/// AI tool settings (Available AI Tools in Settings). Ask AI, tab summaries, command suggestions and
+/// agent chat pick from the tools enabled here. API keys and CLI paths live only here.
 ///
-/// 既定はすべて有効。既定を無効にすると、更新した時点で今まで動いていた機能が止まる。
+/// All are enabled by default. Disabling them by default would stop features that used to work as
+/// soon as the app is updated.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiToolsConfig {
@@ -252,14 +254,14 @@ pub struct AiToolsConfig {
     pub openai: ApiToolConfig,
 }
 
-/// Claude Code / Codex の CLI。
+/// The Claude Code / Codex CLI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CliToolConfig {
     pub enabled: bool,
-    /// 起動するコマンド (パスか名前)。空なら claude / codex
+    /// Command to start (a path or a name). Empty means claude / codex
     pub command: String,
-    /// 機能の model が空の時に使うモデル。これも空なら機能ごとの組み込みの既定
+    /// Model used when a feature's model is empty. If this is empty too, each feature's built-in default
     pub model: String,
 }
 
@@ -273,7 +275,7 @@ impl Default for CliToolConfig {
     }
 }
 
-/// `fm` (Foundation Models) はモデルを選べないので model を持たない。
+/// `fm` (Foundation Models) has no model field because the model cannot be chosen.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FmToolConfig {
@@ -290,12 +292,12 @@ impl Default for FmToolConfig {
     }
 }
 
-/// Anthropic / OpenAI の API。
+/// The Anthropic / OpenAI API.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ApiToolConfig {
     pub enabled: bool,
-    /// 空なら環境変数 (`Config::api_key`)
+    /// Empty means the environment variable (`Config::api_key`)
     pub api_key: String,
     pub model: String,
 }
@@ -310,7 +312,7 @@ impl Default for ApiToolConfig {
     }
 }
 
-/// API キーをログやパニックのメッセージに出さないよう、Debug では伏せる。
+/// Masked in Debug so that the API key does not show up in logs or panic messages.
 impl std::fmt::Debug for ApiToolConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApiToolConfig")
@@ -321,7 +323,7 @@ impl std::fmt::Debug for ApiToolConfig {
     }
 }
 
-/// 設定に書いた値。空白だけなら None。
+/// A value written in the config. None if it is only whitespace.
 fn non_empty(value: &str) -> Option<&str> {
     Some(value.trim()).filter(|value| !value.is_empty())
 }
@@ -334,7 +336,7 @@ fn env_key(name: &str) -> Option<String> {
 }
 
 impl Config {
-    /// Available AI Tools で有効か。
+    /// Whether the tool is enabled in Available AI Tools.
     pub fn tool_enabled(&self, provider: TabSummaryProvider) -> bool {
         let tools = &self.ai_tools;
         match provider {
@@ -346,7 +348,7 @@ impl Config {
         }
     }
 
-    /// CLI のツールで起動するコマンド。空なら None (呼び出し側が claude / codex / fm を使う)。
+    /// Command a CLI tool starts. None if empty (the caller uses claude / codex / fm).
     pub fn tool_command(&self, provider: TabSummaryProvider) -> Option<String> {
         let tools = &self.ai_tools;
         let command = match provider {
@@ -358,7 +360,7 @@ impl Config {
         non_empty(command).map(str::to_string)
     }
 
-    /// ツールの既定モデル。空なら None。
+    /// The tool's default model. None if empty.
     pub fn tool_model(&self, provider: TabSummaryProvider) -> Option<&str> {
         let tools = &self.ai_tools;
         match provider {
@@ -370,7 +372,7 @@ impl Config {
         }
     }
 
-    /// API のツールで使うキー。ツールの設定、空なら環境変数。
+    /// Key used by an API tool. From the tool's settings, or the environment variable if empty.
     pub fn api_key(&self, provider: TabSummaryProvider) -> Option<String> {
         let (configured, env) = match provider {
             TabSummaryProvider::Anthropic => (&self.ai_tools.anthropic.api_key, ANTHROPIC_API_KEY_ENV),
@@ -383,17 +385,19 @@ impl Config {
     }
 }
 
-/// ↓ キーで次に打つコマンドを提案する (command_suggest.rs)。既定は無効。
+/// Suggests the next command to type with the Down key (command_suggest.rs). Disabled by default.
 ///
-/// 直近の完了したコマンドと出力を provider へ送るので、tab_summary と同じく既定は OFF。
+/// It sends the latest completed commands and their output to the provider, so like tab_summary it
+/// is OFF by default.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CommandSuggestConfig {
     pub enabled: bool,
     pub provider: TabSummaryProvider,
-    /// 空ならツールの既定モデル、それも空なら provider ごとの既定 (tab_summary.rs の `default_model`)
+    /// Empty means the tool's default model, and if that is empty too, the provider's default
+    /// (`default_model` in tab_summary.rs)
     pub model: String,
-    /// 送る完了したコマンドの数 (0-20)
+    /// Number of completed commands to send (0-20)
     pub context_turns: usize,
 }
 
@@ -437,42 +441,44 @@ impl Default for AgentChatConfig {
     }
 }
 
-/// タブ名と要約の生成元。
+/// Where tab names and summaries are generated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TabSummaryProvider {
-    /// Claude Code の CLI (`claude -p`)。サブスクリプションで使う想定
+    /// The Claude Code CLI (`claude -p`). Meant to be used with a subscription
     ClaudeCode,
-    /// Codex の CLI (`codex exec`)。サブスクリプションで使う想定
+    /// The Codex CLI (`codex exec`). Meant to be used with a subscription
     Codex,
-    /// macOS のオンデバイス Foundation Models (`fm respond`)
+    /// macOS's on-device Foundation Models (`fm respond`)
     Fm,
     #[serde(rename = "openai")]
     OpenAi,
     Anthropic,
 }
 
-/// 要約を出す場所。
+/// Where the summary is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TabSummaryDisplay {
-    /// タブにマウスを載せた時のツールチップ
+    /// A tooltip when the mouse is over the tab
     Tooltip,
-    /// タブバーの下の 2 行
+    /// Two lines below the tab bar
     Bar,
 }
 
-/// タブ名と要約の自動生成 (tab_summary.rs)。既定は無効。
+/// Automatic tab names and summaries (tab_summary.rs). Disabled by default.
 ///
-/// 有効にすると、出力のあったタブの末尾の行を provider へ送る。Ask AI と違って
-/// ターミナルの中身そのものを送る機能なので、既定は OFF にして README に送る範囲を書く。
+/// When enabled, the last lines of a tab that printed output are sent to the provider. Unlike Ask AI,
+/// this sends the terminal's contents themselves, so it is OFF by default and the README states what
+/// is sent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TabSummaryConfig {
     pub enabled: bool,
     pub provider: TabSummaryProvider,
     pub display: TabSummaryDisplay,
-    /// 空ならツールの既定モデル、それも空なら provider ごとの既定 (tab_summary.rs の `default_model`)
+    /// Empty means the tool's default model, and if that is empty too, the provider's default
+    /// (`default_model` in tab_summary.rs)
     pub model: String,
     pub interval_seconds: u64,
 }
@@ -489,22 +495,23 @@ impl Default for TabSummaryConfig {
     }
 }
 
-/// Cmd+I のコマンド提案 (Ask AI)。既定は無効で、`enabled: true` を書いた時だけ動く。
+/// Command suggestions with Cmd+I (Ask AI). Disabled by default; it works only when `enabled: true` is
+/// written.
 ///
-/// 有効にしても、ターミナルの内容を勝手に送ることはしない。送るのは入力欄に書いた依頼と
-/// OS・シェルの名前、それに入力欄を開いた時に選択していたテキストだけ (選択していれば
-/// 入力欄にその旨を出す)。
+/// Even when enabled, it never sends the terminal's contents on its own. It sends only the request
+/// typed in the input field, the names of the OS and the shell, and the text that was selected when
+/// the input field was opened (if there was a selection, the input field says so).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiConfig {
     pub enabled: bool,
-    /// anthropic は ai.rs が Messages API を直接呼ぶ。それ以外は `tab_summary::ask_with` に任せる
+    /// For anthropic, ai.rs calls the Messages API directly. Others are left to `tab_summary::ask_with`
     pub provider: TabSummaryProvider,
-    /// 空ならツールの既定モデル、それも空なら provider ごとの既定 (anthropic は
-    /// `DEFAULT_AI_MODEL`、他は tab_summary.rs の `default_model`)
+    /// Empty means the tool's default model, and if that is empty too, the provider's default
+    /// (`DEFAULT_AI_MODEL` for anthropic, `default_model` in tab_summary.rs for the others)
     pub model: String,
-    /// `output_config.effort`。空文字なら送らない (effort を受け付けないモデル用)。
-    /// anthropic の時だけ使う
+    /// `output_config.effort`. Not sent when empty (for models that do not accept effort).
+    /// Used only for anthropic
     pub effort: String,
 }
 
@@ -522,8 +529,8 @@ impl Default for AiConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TerminalConfig {
-    /// シェルが終了した時にタブを閉じるか。false にすると、終了した旨だけ書いて
-    /// タブを残す (出力をコピーしたい時のため)。
+    /// Whether to close the tab when the shell exits. When false, the tab only notes that the shell
+    /// exited and stays open (for when you want to copy the output).
     pub close_on_exit: bool,
 }
 
@@ -535,8 +542,8 @@ impl Default for TerminalConfig {
     }
 }
 
-/// ターミナル領域が大きい時にペインへ分割する境目 (論理ポイント)。
-/// 値を超えるごとに列 (行) が 1 つ増える。
+/// Thresholds (logical points) for splitting a large terminal area into panes.
+/// Each value exceeded adds one column (row).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PanesConfig {
@@ -544,7 +551,7 @@ pub struct PanesConfig {
     pub row_breakpoints: Vec<u32>,
 }
 
-/// 縦横それぞれのブレークポイントの上限。4 x 4 を超えるとペインが狭すぎて使い物にならない。
+/// Maximum number of breakpoints in each direction. Beyond 4 x 4 the panes are too narrow to be useful.
 pub(crate) const MAX_PANE_BREAKPOINTS: usize = 3;
 
 impl Default for PanesConfig {
@@ -556,7 +563,7 @@ impl Default for PanesConfig {
     }
 }
 
-/// 再起動せずに反映する設定 (フォント・テーマ・ペインの分割)。webview にそのまま渡す
+/// Settings applied without a restart (font, theme, pane splits). Passed as-is to the webview
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DisplayConfig {
     pub font: FontConfig,
@@ -574,7 +581,8 @@ impl DisplayConfig {
     }
 }
 
-/// 0 を捨てて昇順・重複なし・上限個数に揃える。直したら理由を返す。
+/// Drops zeros and makes the list ascending, without duplicates and within the limit. Returns the
+/// reason when it fixed something.
 fn sanitize_breakpoints(name: &str, values: &mut Vec<u32>, warnings: &mut Vec<String>) {
     let mut fixed: Vec<u32> = values.iter().copied().filter(|&v| v > 0).collect();
     fixed.sort_unstable();
@@ -589,7 +597,7 @@ fn sanitize_breakpoints(name: &str, values: &mut Vec<u32>, warnings: &mut Vec<St
     }
 }
 
-/// グローバルホットキー。空文字・null にすると登録しない。
+/// Global hotkeys. An empty string or null means none is registered.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HotkeyConfig {
@@ -648,9 +656,9 @@ impl Default for ShellConfig {
     fn default() -> Self {
         Self {
             command: None,
-            // GUI から起動したアプリの環境は最小構成で、ログインシェルとして
-            // 起動しないと .zprofile 由来の PATH (Homebrew 等) が入らない。
-            // Windows の既定シェル (PowerShell) に -l は無く、渡すと起動に失敗する。
+            // An app launched from the GUI gets a minimal environment, and unless the shell starts as a
+            // login shell, the PATH from .zprofile (Homebrew etc.) is missing.
+            // The default shell on Windows (PowerShell) has no -l, and passing it makes it fail to start.
             args: if cfg!(windows) {
                 Vec::new()
             } else {
@@ -666,8 +674,8 @@ impl ShellConfig {
         if let Some(command) = self.command.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
             return expand_tilde(command);
         }
-        // Windows では $SHELL を見ない。Git for Windows / MSYS2 の中から起動されると
-        // /usr/bin/bash のような MSYS 側のパスが入っていて、ConPTY からは起動できない。
+        // $SHELL is ignored on Windows. When launched from inside Git for Windows / MSYS2 it holds an
+        // MSYS path such as /usr/bin/bash, which ConPTY cannot start.
         if cfg!(windows) {
             return PathBuf::from(WINDOWS_DEFAULT_SHELL);
         }
@@ -685,8 +693,8 @@ pub struct WindowsConfig {
     pub small: WindowSpec,
 }
 
-/// 未指定を既定値と区別するため Option で持つ。既定値はウインドウごとに
-/// 異なる (main は隠れない / small は隠れる) ので Default では表現できない。
+/// Held as Option to tell "not set" from the default. The defaults differ per window (main does
+/// not hide / small hides), so Default cannot express them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WindowSpec {
@@ -728,11 +736,11 @@ pub struct ResolvedWindow {
 }
 
 impl Config {
-    /// 使えない値を既定値に戻し、その理由を返す。
+    /// Resets unusable values to the defaults and returns the reasons.
     ///
-    /// 0 や負値・NaN のサイズをそのまま渡すと、ウインドウが作れずに setup ごと
-    /// 失敗する (= 設定ミスでアプリが起動しなくなる)。フォントサイズも同様で、
-    /// 0 だと fit の計算が NaN になって描画が壊れる。
+    /// A size of 0, a negative value or NaN passed through as-is fails to create the window and
+    /// takes setup down with it (= a config mistake keeps the app from starting). The font size is
+    /// the same: 0 makes the fit calculation NaN and breaks rendering.
     pub(crate) fn sanitize(&mut self) -> Vec<String> {
         let mut warnings = Vec::new();
         self.window.main.sanitize("main", &mut warnings);
@@ -766,24 +774,26 @@ impl Config {
     }
 }
 
-// ── 読み込み ─────────────────────────────────────────────────────────────────
+// ── Loading ──────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub struct LoadedConfig {
     pub config: Config,
     pub path: PathBuf,
-    /// 設定を読めなかった理由。起動は止めず、フロントで警告として表示する。
+    /// Why the config could not be read. Startup is not stopped; the frontend shows it as a warning.
     pub warning: Option<String>,
-    /// config_override_command が上書きしたキー (`font.size` のようなドット区切りの葉)。
-    /// Settings ウインドウで読み取り専用にし、保存時にローカルへ書き戻さないために使う
+    /// Keys overridden by config_override_command (dot-separated leaves such as `font.size`).
+    /// Used to make them read-only in the Settings window and to keep them from being written back to
+    /// the local file on save
     pub override_keys: Vec<String>,
-    /// override_keys と同じキーを、区切らずに階層ごとの名前で持つ。環境変数名やテーマの色名には
-    /// ドットを含められるので、ドット区切りの文字列では階層を区別できない場面に使う
+    /// The same keys as override_keys, held as per-level names instead of joined. Environment variable
+    /// names and theme color names can contain dots, so this is used where a dot-separated string
+    /// cannot tell the levels apart
     pub override_segments: Vec<Vec<String>>,
 }
 
-/// 設定を読み込む。失敗しても既定値で起動を続け、理由を warning に載せる
-/// (設定ミスでターミナルが一切開けなくなる方が困る)。
+/// Loads the config. On failure it keeps starting with the defaults and puts the reason in warning
+/// (a config mistake that makes the terminal impossible to open at all would be worse).
 pub fn load() -> LoadedConfig {
     let path = config_path();
     match load_with_overrides(&path) {
@@ -809,10 +819,10 @@ fn load_from(path: &Path) -> Result<(Config, Option<String>), String> {
     load_with_overrides(path).map(|(config, warning, _)| (config, warning))
 }
 
-/// 階層ごとの名前で表したキーの一覧 (`["shell", "env", "APP.MODE"]` のように)
+/// A list of keys expressed as per-level names (like `["shell", "env", "APP.MODE"]`)
 type KeySegments = Vec<Vec<String>>;
 
-/// 設定を読み込み、警告と config_override_command が上書きしたキーも返す。
+/// Loads the config and also returns the warnings and the keys overridden by config_override_command.
 fn load_with_overrides(path: &Path) -> Result<(Config, Option<String>, KeySegments), String> {
     let mut warnings: Vec<String> = ensure_config_file(path).err().into_iter().collect();
 
@@ -825,14 +835,14 @@ fn load_with_overrides(path: &Path) -> Result<(Config, Option<String>, KeySegmen
     match override_command(&local) {
         Ok(Some(command)) => match fetch_override(&command) {
             Ok(overrides) => {
-                // ローカル側は残しておく。マージ結果が使えなかった時に戻すため。
+                // Keep the local side, to fall back to when the merged result is unusable.
                 let mut doc = local.clone();
                 merge_mapping(&mut doc, &overrides);
                 merged = Some(doc);
                 override_keys = leaf_segments(&overrides);
             }
-            // 取得できなくてもローカルの設定で起動する。黙って落とすと
-            // 「上書きが効いていない」ことに気付けないので warning に残す。
+            // Even if it cannot be fetched, start with the local config. Dropping it silently would
+            // hide that "the override is not in effect", so it is kept as a warning.
             Err(e) => warnings.push(e),
         },
         Ok(None) => {}
@@ -842,8 +852,8 @@ fn load_with_overrides(path: &Path) -> Result<(Config, Option<String>, KeySegmen
     let mut config = match merged {
         Some(doc) => match parse_config(doc, path) {
             Ok(config) => config,
-            // マージ結果が壊れていてもローカルの設定は生きている。ここで
-            // 諦めると、取得先の 1 つの値のせいで全設定が既定値に落ちる。
+            // Even if the merged result is broken, the local config is still good. Giving up here
+            // would drop every setting to its default because of one value from the source.
             Err(e) => {
                 warnings.push(format!("{e} (ignored the override)"));
                 override_keys.clear();
@@ -861,8 +871,9 @@ fn load_with_overrides(path: &Path) -> Result<(Config, Option<String>, KeySegmen
     ))
 }
 
-/// mapping の葉 (mapping 以外の値) のキーをドット区切りで並べる。
-/// `config_override_command` は設定ではないので数えない。空の mapping は何も上書きしないので数えない。
+/// Lists the keys of the mapping's leaves (values that are not mappings), dot-separated.
+/// `config_override_command` is not a setting, so it is not counted. Empty mappings override nothing,
+/// so they are not counted.
 pub(crate) fn leaf_paths(doc: &Mapping) -> Vec<String> {
     leaf_segments(doc)
         .iter()
@@ -870,7 +881,7 @@ pub(crate) fn leaf_paths(doc: &Mapping) -> Vec<String> {
         .collect()
 }
 
-/// leaf_paths と同じ葉を、階層ごとの名前の列で返す
+/// Returns the same leaves as leaf_paths, as lists of per-level names
 pub(crate) fn leaf_segments(doc: &Mapping) -> Vec<Vec<String>> {
     fn walk(map: &Mapping, prefix: &[String], out: &mut Vec<Vec<String>>) {
         for (key, value) in map {
@@ -893,7 +904,7 @@ pub(crate) fn leaf_segments(doc: &Mapping) -> Vec<Vec<String>> {
     out
 }
 
-/// YAML のキーを文字列として読む (数値や真偽値のキーも文字列にする)。
+/// Reads a YAML key as a string (number and boolean keys become strings too).
 fn key_text(key: &Value) -> Option<String> {
     match key {
         Value::String(s) => Some(s.clone()),
@@ -904,7 +915,7 @@ fn key_text(key: &Value) -> Option<String> {
 }
 
 pub(crate) fn parse_config(mut doc: Mapping, path: &Path) -> Result<Config, String> {
-    // 適用済みなので落とす (取得 YAML 側が持っていても再帰取得はしない)。
+    // Already applied, so drop it (even if the fetched YAML has one, it is not fetched recursively).
     doc.remove(CONFIG_OVERRIDE_COMMAND_KEY);
     serde_yaml::from_value::<Config>(Value::Mapping(doc))
         .map_err(|e| format!("Invalid config in {}: {e}", path.display()))
@@ -920,8 +931,8 @@ pub fn config_dir() -> PathBuf {
     home.join(".config").join("astragal")
 }
 
-/// 読み込む設定ファイルのパス。config.yaml を優先し、無ければ config.yml、
-/// どちらも無ければ (これから作る) config.yaml を返す。
+/// Path of the config file to read. Prefers config.yaml, then config.yml, and if neither exists
+/// returns config.yaml (to be created).
 pub fn config_path() -> PathBuf {
     if let Some(path) = std::env::var_os(CONFIG_PATH_ENV) {
         let path = PathBuf::from(path);
@@ -941,8 +952,8 @@ pub fn config_path() -> PathBuf {
     yaml
 }
 
-/// 設定ファイルが無ければテンプレートを置く。中身は全てコメントなので、
-/// 読み直しても既定値のままになる。
+/// Writes the template if there is no config file. Its contents are all comments, so reading it back
+/// still gives the defaults.
 fn ensure_config_file(path: &Path) -> Result<(), String> {
     if path.exists() {
         return Ok(());
@@ -959,7 +970,7 @@ pub(crate) fn parse_mapping(text: &str, source: &str) -> Result<Mapping, String>
     let value: Value = serde_yaml::from_str(text)
         .map_err(|e| format!("Failed to parse YAML from {source}: {e}"))?;
     match value {
-        // 全行コメント / 空ファイルは「何も上書きしない」として扱う。
+        // A file of only comments / an empty file is treated as "overrides nothing".
         Value::Null => Ok(Mapping::new()),
         Value::Mapping(mapping) => Ok(mapping),
         _ => Err(format!("{source} is not a YAML mapping")),
@@ -980,8 +991,8 @@ pub(crate) fn override_command(doc: &Mapping) -> Result<Option<String>, String> 
     Ok(Some(command.to_string()))
 }
 
-/// mapping 同士は再帰的に混ぜ、スカラーとリストは丸ごと置き換える
-/// (リストの要素単位マージは「同じ項目」を決められないので行わない)。
+/// Mappings are merged recursively; scalars and lists are replaced whole
+/// (lists are not merged per element, because there is no way to decide what "the same item" is).
 pub(crate) fn merge_mapping(base: &mut Mapping, overrides: &Mapping) {
     for (key, over_value) in overrides {
         match (base.get_mut(key), over_value) {
@@ -1005,8 +1016,8 @@ fn run_override_command(command: &str, timeout: Duration) -> Result<String, Stri
 
     let mut child = Command::new(program)
         .args(args)
-        // Finder / Dock から起動した GUI の PATH は最小構成で、Homebrew の
-        // op 等が見つからないため定番パスを補う。
+        // A GUI app launched from Finder / the Dock has a minimal PATH that cannot find Homebrew's op
+        // and the like, so the usual paths are added.
         .env("PATH", supplemented_path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1014,7 +1025,7 @@ fn run_override_command(command: &str, timeout: Duration) -> Result<String, Stri
         .spawn()
         .map_err(|e| format!("Failed to run {CONFIG_OVERRIDE_COMMAND_KEY}: {command}: {e}"))?;
 
-    // パイプが埋まって子がブロックしないよう、待つ前から読み出しておく。
+    // Start reading before waiting, so that the child does not block on a full pipe.
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
     let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
@@ -1032,7 +1043,7 @@ fn run_override_command(command: &str, timeout: Duration) -> Result<String, Stri
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    // 認証待ちでハングした子を残すと、再起動のたびに増える。
+                    // Leaving a child that hung waiting for authentication would add one per restart.
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(format!(
@@ -1047,8 +1058,9 @@ fn run_override_command(command: &str, timeout: Duration) -> Result<String, Stri
         }
     };
 
-    // 読み切りも締め切りの内側で待つ。子が stdout を継いだ孫を残して先に終了すると、
-    // try_wait は抜けるのにパイプは開いたままで、待ち方を間違えると永久に返らない。
+    // Reading to the end is also waited for within the deadline. If the child exits first and leaves a
+    // grandchild that inherited stdout, try_wait returns but the pipe stays open, and waiting the wrong
+    // way never returns.
     let Ok(stdout) = stdout_rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
     else {
         return Err(format!(
@@ -1057,7 +1069,7 @@ fn run_override_command(command: &str, timeout: Duration) -> Result<String, Stri
             timeout.as_secs()
         ));
     };
-    // stderr はエラーメッセージに載せるだけなので lossy で構わない。
+    // stderr only goes into the error message, so lossy is fine.
     let stderr = String::from_utf8_lossy(
         &stderr_rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1072,8 +1084,8 @@ fn run_override_command(command: &str, timeout: Duration) -> Result<String, Stri
             stderr.trim()
         ));
     }
-    // lossy に変換すると、壊れたバイトが U+FFFD になったまま YAML として
-    // 通ってしまい、化けた値が設定に入る。読めない出力は受け取らない。
+    // Converting lossily would let broken bytes pass as YAML as U+FFFD, putting garbled values into
+    // the config. Output that cannot be read is rejected.
     let stdout = String::from_utf8(stdout).map_err(|_| {
         format!("{CONFIG_OVERRIDE_COMMAND_KEY} produced output that is not valid UTF-8: {command}")
     })?;
@@ -1097,8 +1109,8 @@ pub fn supplemented_path() -> String {
     supplement_path(&std::env::var("PATH").unwrap_or_default())
 }
 
-/// macOS の GUI アプリの PATH に Homebrew の定番パスを足す。Windows では PATH の
-/// 区切りが `;` で、そもそも GUI アプリもユーザーの PATH を受け継ぐので何もしない。
+/// Adds Homebrew's usual paths to the PATH of a macOS GUI app. Does nothing on Windows, where the PATH
+/// separator is `;` and GUI apps inherit the user's PATH anyway.
 fn supplement_path(base: &str) -> String {
     if cfg!(windows) {
         return base.to_string();
@@ -1215,7 +1227,7 @@ mod tests {
         // Assert
         assert_eq!(config.font.size, 18.0);
         assert_eq!(config.font.family, DEFAULT_FONT_FAMILY);
-        // Windows の既定シェル (PowerShell) には -l を渡さない
+        // -l is not passed to the default shell on Windows (PowerShell)
         let expected_args: Vec<String> = if cfg!(windows) {
             Vec::new()
         } else {
@@ -1508,7 +1520,7 @@ mod tests {
         assert_eq!(resolved, PathBuf::from(expected));
     }
 
-    // /bin の Unix コマンドを使う (Windows の CI では走らせない)
+    // Uses Unix commands in /bin (not run on Windows CI)
     #[cfg(unix)]
     #[test]
     fn override_command_output_is_merged_over_the_file() {
@@ -1526,7 +1538,7 @@ mod tests {
         assert_eq!(font.get("family").and_then(Value::as_str), Some("Menlo"));
     }
 
-    // /bin の Unix コマンドを使う (Windows の CI では走らせない)
+    // Uses Unix commands in /bin (not run on Windows CI)
     #[cfg(unix)]
     #[test]
     fn override_command_with_no_output_is_rejected() {
@@ -1540,7 +1552,7 @@ mod tests {
         assert!(result.unwrap_err().contains("produced no output"));
     }
 
-    // /bin の Unix コマンドを使う (Windows の CI では走らせない)
+    // Uses Unix commands in /bin (not run on Windows CI)
     #[cfg(unix)]
     #[test]
     fn override_command_times_out() {
@@ -1554,7 +1566,7 @@ mod tests {
         assert!(result.unwrap_err().contains("timed out"));
     }
 
-    // /bin の Unix コマンドを使う (Windows の CI では走らせない)
+    // Uses Unix commands in /bin (not run on Windows CI)
     #[cfg(unix)]
     #[test]
     fn non_utf8_override_output_is_rejected() {
@@ -1568,12 +1580,12 @@ mod tests {
         assert!(result.unwrap_err().contains("not valid UTF-8"));
     }
 
-    // /bin の Unix コマンドを使う (Windows の CI では走らせない)
+    // Uses Unix commands in /bin (not run on Windows CI)
     #[cfg(unix)]
     #[test]
     fn override_command_times_out_while_reading_output() {
         // Arrange
-        // 親はすぐ終了するが、stdout を継いだ孫がパイプを掴んだまま残る。
+        // The parent exits at once, but a grandchild that inherited stdout stays and holds the pipe.
         let command = "/bin/sh -c 'sleep 30 & exit 0'";
 
         // Act
@@ -1586,7 +1598,7 @@ mod tests {
         );
     }
 
-    // /bin の Unix コマンドを使う (Windows の CI では走らせない)
+    // Uses Unix commands in /bin (not run on Windows CI)
     #[cfg(unix)]
     #[test]
     fn override_command_failure_reports_stderr() {
@@ -1614,7 +1626,7 @@ mod tests {
         assert!(result.unwrap_err().contains("unbalanced quotes"));
     }
 
-    /// テスト用の一時ディレクトリ (テストごとに別名にする)。
+    /// Temporary directory for tests (a different name for each test).
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("astragal-test-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1636,7 +1648,7 @@ mod tests {
         assert_eq!(config.font.family, DEFAULT_FONT_FAMILY);
     }
 
-    // /bin の Unix コマンドを使う (Windows の CI では走らせない)
+    // Uses Unix commands in /bin (not run on Windows CI)
     #[cfg(unix)]
     #[test]
     fn override_command_result_is_applied_to_the_file() {
@@ -1658,7 +1670,7 @@ mod tests {
         assert!(warning.is_none(), "unexpected warning: {warning:?}");
     }
 
-    // /bin の Unix コマンドを使う (Windows の CI では走らせない)
+    // Uses Unix commands in /bin (not run on Windows CI)
     #[cfg(unix)]
     #[test]
     fn overridden_keys_are_recorded_as_dotted_leaves() {
@@ -1685,7 +1697,7 @@ mod tests {
         );
     }
 
-    // /bin の Unix コマンドを使う (Windows の CI では走らせない)
+    // Uses Unix commands in /bin (not run on Windows CI)
     #[cfg(unix)]
     #[test]
     fn invalid_override_value_keeps_the_local_config() {
@@ -1707,7 +1719,7 @@ mod tests {
         assert!(warning.expect("should warn").contains("ignored the override"));
     }
 
-    // /bin の Unix コマンドを使う (Windows の CI では走らせない)
+    // Uses Unix commands in /bin (not run on Windows CI)
     #[cfg(unix)]
     #[test]
     fn failing_override_command_keeps_the_local_config() {
@@ -1759,7 +1771,7 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
-    // Windows では PATH を補わない (supplement_path の説明を参照)
+    // PATH is not supplemented on Windows (see the description of supplement_path)
     #[cfg(unix)]
     #[test]
     fn path_is_supplemented_without_duplicates() {

@@ -1,25 +1,25 @@
-// マウスレポートの門番 (CYBERNEURA-DEV-1262)。Tauri に依存しない部分で、tests/ から直接読む。
+// Gatekeeper for mouse reporting (CYBERNEURA-DEV-1262). The Tauri-independent part, read directly from tests/.
 //
-// xterm 5 にはマウスレポートを止める公開 API が無い。アプリ (vim / tmux 等) が DECSET 1000 等を
-// 送ると、xterm の CoreMouseService.activeProtocol が NONE 以外になり、クリックやドラッグが
-// pty へ送られ、範囲選択ができなくなる (Shift / Option を押した時だけ選択になる)。
+// xterm 5 has no public API to stop mouse reporting. When an app (vim / tmux etc.) sends DECSET 1000 etc.,
+// xterm's CoreMouseService.activeProtocol becomes something other than NONE, clicks and drags are sent
+// to the pty, and range selection stops working (it only selects with Shift / Option held).
 //
-// OFF の間は activeProtocol の setter を横取りし、アプリが要求したプロトコルを覚えるだけで
-// xterm には渡さない。ON に戻したら覚えておいたプロトコルを入れ直す (vim 等はマウスを要求した
-// ままのつもりでいるため)。
+// While OFF, we intercept the activeProtocol setter and only remember the protocol the app requested,
+// without passing it to xterm. When turned back ON, the remembered protocol is restored (vim etc. still
+// believe they have requested the mouse).
 //
-// 「xterm に一度渡してから onProtocolChange で NONE に戻す」方式は採らなかった。xterm 自身の
-// リスナーが先に動き、SelectionService.disable() が選択範囲を消してしまう。tmux のように
-// モードを送り直すアプリだと、OFF にして選択している最中に選択が消える。
+// We did not take the approach of "pass it to xterm, then reset it to NONE in onProtocolChange". xterm's
+// own listener runs first and SelectionService.disable() clears the selection. With apps like tmux that
+// resend modes, the selection would vanish while selecting with it OFF.
 //
-// DECSET / DECRST を CSI ハンドラで横取りする方式も採らなかった。`\x1b[?1049;1000h` のように
-// マウス以外のモードと混ざったシーケンスを、マウスの分だけ捨てて残りを同じ位置で処理させる
-// 手段が無く、代替バッファへの切り替えと出力の順序がずれるため。
+// Nor did we intercept DECSET / DECRST with a CSI handler. For a sequence that mixes mouse and other modes
+// like `\x1b[?1049;1000h`, there is no way to drop only the mouse part and have the rest processed in
+// the same place, so switching to the alternate buffer would get out of order with the output.
 
 const NONE = "NONE";
 const PROPERTY = "activeProtocol";
 
-/** ホイールの扱いを決めるのに見る、xterm の公開 API の一部 */
+/** The part of xterm's public API looked at to decide how to handle the wheel */
 type WheelTerminal = {
   readonly element?: HTMLElement;
   readonly buffer: { readonly active: { readonly type: string } };
@@ -27,25 +27,26 @@ type WheelTerminal = {
 };
 
 /**
- * xterm がホイールを上下キーに変換して pty へ送る状態か。マウスレポートが無効で、表示中のバッファに
- * スクロールバックが無い時 (Terminal.ts の `!this.buffer.hasScrollback`) にそうなる。
- * Buffer.hasScrollback は「通常バッファ かつ scrollback > 0」と同じ
+ * Whether xterm converts the wheel into up/down keys sent to the pty. That happens when mouse reporting is
+ * off and the visible buffer has no scrollback (`!this.buffer.hasScrollback` in Terminal.ts).
+ * Buffer.hasScrollback is the same as "normal buffer and scrollback > 0"
  */
 function wheelBecomesKeys(terminal: WheelTerminal): boolean {
   return terminal.buffer.active.type !== "normal" || !((terminal.options.scrollback ?? 0) > 0);
 }
 
 /**
- * OFF の間、ホイール (トラックパッドの 2 本指スワイプ) が上下キーとして pty へ送られるのを止める。
- * open() の後に呼ぶ。戻り値で解除する。
+ * While OFF, stop the wheel (two-finger trackpad swipe) from being sent to the pty as up/down keys.
+ * Call after open(). Undo with the return value.
  *
- * OFF だと activeProtocol が NONE のままなので、tmux や vim がホイールを要求していても xterm は
- * 「誰も要求していない」と見て、代替バッファでは上下キーに変換する。xterm 5.3 には
- * attachCustomWheelEventHandler が無いので、DOM のイベントを xterm より先に止める。
+ * While OFF, activeProtocol stays NONE, so even if tmux or vim requests the wheel, xterm sees that
+ * "nobody requested it" and converts it into up/down keys in the alternate buffer. xterm 5.3 has no
+ * attachCustomWheelEventHandler, so the DOM event is stopped before xterm gets it.
  *
- * 端末の要素ではなく親に capture で付ける。xterm のリスナーは端末の要素にバブリングで付いていて、
- * padding の上ではその要素自身が target になる。target の上で capture のリスナーを先に呼ぶのは
- * 今の DOM の仕様で、古いエンジンは登録順に呼ぶ (先に登録した xterm が先になる)。親ならどちらでも先に走る
+ * Attached in the capture phase on the parent, not the terminal element. xterm's listener is attached to
+ * the terminal element in the bubble phase, and over the padding that element is itself the target.
+ * Calling capture listeners first at the target is the current DOM spec; older engines call them in
+ * registration order (xterm, registered first, goes first). On the parent it runs first either way
  */
 export function attachWheelGuard(terminal: WheelTerminal, isEnabled: () => boolean): () => void {
   const element = terminal.element;
@@ -57,7 +58,8 @@ export function attachWheelGuard(terminal: WheelTerminal, isEnabled: () => boole
     if (isEnabled() || !wheelBecomesKeys(terminal) || !element.contains(ev.target as Node | null)) {
       return;
     }
-    // 既定の動作も止める。代替バッファにはスクロールする先が無く、祖先 (ページ) へ連鎖する
+    // Also prevent the default action. The alternate buffer has nowhere to scroll, so it would chain to
+    // the ancestors (the page)
     ev.preventDefault();
     ev.stopPropagation();
   };
@@ -67,7 +69,7 @@ export function attachWheelGuard(terminal: WheelTerminal, isEnabled: () => boole
 
 type Accessor = { get: () => string; set: (name: string) => void };
 
-/** service の prototype から activeProtocol の getter / setter を探す。無ければ null */
+/** Find the activeProtocol getter / setter on the service's prototype. null if absent */
 function findAccessor(service: object): Accessor | null {
   for (let proto = Object.getPrototypeOf(service); proto; proto = Object.getPrototypeOf(proto)) {
     const desc = Object.getOwnPropertyDescriptor(proto, PROPERTY);
@@ -79,15 +81,15 @@ function findAccessor(service: object): Accessor | null {
 }
 
 export class MouseGate {
-  /** アプリが最後に要求したプロトコル。OFF の間も更新し続ける */
+  /** The protocol the app last requested. Kept up to date while OFF too */
   private requested: string;
   private enabled: boolean;
   private readonly service: object;
   private readonly accessor: Accessor;
 
   /**
-   * xterm の CoreMouseService (`terminal._core.coreMouseService`) を包む。
-   * 想定した形 (prototype の activeProtocol アクセサ) でなければ null を返す
+   * Wraps xterm's CoreMouseService (`terminal._core.coreMouseService`).
+   * Returns null unless it has the expected shape (an activeProtocol accessor on the prototype)
    */
   static attach(service: unknown, enabled: boolean): MouseGate | null {
     if (typeof service !== "object" || service === null || Object.prototype.hasOwnProperty.call(service, PROPERTY)) {
@@ -97,14 +99,14 @@ export class MouseGate {
     return accessor ? new MouseGate(service, accessor, enabled) : null;
   }
 
-  // parameter property は node の --experimental-strip-types (tests/) で読めないので使わない
+  // Parameter properties cannot be read by node's --experimental-strip-types (tests/), so they are not used
   private constructor(service: object, accessor: Accessor, enabled: boolean) {
     this.service = service;
     this.accessor = accessor;
     this.enabled = enabled;
     this.requested = this.current();
-    // インスタンスに同名のアクセサを置き、prototype のものを隠す。InputHandler の DECSET /
-    // DECRST も CoreMouseService.reset() も `this.activeProtocol = ...` で書くので、全部ここを通る
+    // Put an accessor with the same name on the instance to shadow the prototype's. InputHandler's DECSET /
+    // DECRST and CoreMouseService.reset() all write `this.activeProtocol = ...`, so everything goes through here
     Object.defineProperty(service, PROPERTY, {
       configurable: true,
       enumerable: false,
@@ -114,7 +116,7 @@ export class MouseGate {
         if (this.enabled) {
           this.write(name);
         }
-        // OFF の間は xterm に渡さない (NONE のまま。選択範囲にも触れない)
+        // While OFF, do not pass it to xterm (stay NONE, and leave the selection alone)
       },
     });
     this.apply();
@@ -125,7 +127,7 @@ export class MouseGate {
     this.apply();
   }
 
-  /** 横取りをやめる (タブを閉じる時。端末ごと破棄するのでプロトコルは戻さない) */
+  /** Stop intercepting (when closing the tab; the terminal is disposed too, so the protocol is not restored) */
   dispose(): void {
     delete (this.service as Record<string, unknown>)[PROPERTY];
   }

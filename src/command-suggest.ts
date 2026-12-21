@@ -2,29 +2,29 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Session } from "./terminal";
 import { canPaste, canSuggest } from "./command-suggest-state";
 
-// ── 次に打つコマンドの提案 (↓ キー、CYBERNEURA-DEV-1393) ─────────────────────
+// ── Suggesting the next command to type (↓ key, CYBERNEURA-DEV-1393) ─────────
 //
-// シェルの空のプロンプトで ↓ を押すと、直近の完了したコマンドと出力を provider へ送り、
-// 返ってきた 1 行のコマンドをプロンプトに貼り付ける。**Enter は送らない** — 実行するかは
-// ユーザーが見て決める。改行や制御文字を含む応答は Rust 側 (command_suggest.rs の
-// parse_reply) で弾いてある。
+// Pressing ↓ at an empty shell prompt sends the most recent completed command and its output to the
+// provider, and pastes the one-line command it returns at the prompt. **Enter is not sent** — the user
+// looks at it and decides whether to run it. Replies containing newlines or control characters are
+// rejected on the Rust side (parse_reply in command_suggest.rs).
 //
-// ↓ を横取りするのは、OSC 133 でプロンプトにいると分かっていて (shell_integration.rs が
-// 入れる main の zsh だけ)、そのプロンプトでまだ何も打っていない時だけ。↑ で履歴を
-// 遡ったり文字を打ったりした後の ↓ は、そのままシェルへ渡す (履歴を戻る操作)。
-// 代替バッファ (vim 等) の表示中も渡す。
+// ↓ is intercepted only when OSC 133 tells us we are at a prompt (only the main zsh that
+// shell_integration.rs sets up) and nothing has been typed at that prompt yet. ↓ after going back through
+// history with ↑ or typing characters is passed to the shell as is (moving forward through history).
+// It is also passed through while the alternate buffer (vim etc.) is showing.
 //
-// 応答を待つ間にユーザーが打ったり、プロンプトを離れたり、タブを切り替えたり (戻っても)、
-// IME の変換を始めたり、端末からフォーカスを外したりしたら応答は捨てる
-// (TerminalContext の revision と、タブ切り替え時の cancelCommandSuggest で見分ける)。
+// The reply is discarded if, while waiting, the user types, leaves the prompt, switches tabs (even back),
+// starts an IME conversion, or moves focus away from the terminal
+// (told apart by the TerminalContext revision and by cancelCommandSuggest on tab switch).
 //
-// main ウインドウだけで使う (main.ts から init する)。OSC 133 の境界を入れるのは main の zsh だけ。
-// 設定の command_suggest.enabled が false の時はキーを横取りしない。
+// Used only in the main window (initialized from main.ts). Only the main zsh emits OSC 133 boundaries.
+// When command_suggest.enabled in the config is false, the key is not intercepted.
 //
-// 分からないこと: zsh が `print -z` や zle-line-init で編集バッファに行を入れても xterm への
-// 入力は起きないので、その行は「空のプロンプト」に見える (提案はその行のカーソル位置に入る)。
-// 逆にプロンプトの描画中の端末問い合わせへの自動応答は入力に数えるので、そのプロンプトでは
-// ↓ を横取りしない (安全側)。
+// Unknown: when zsh puts a line into the edit buffer with `print -z` or zle-line-init, there is no input
+// to xterm, so that line looks like an "empty prompt" (the suggestion is inserted at its cursor).
+// Conversely, automatic replies to terminal queries while the prompt is drawn count as input, so ↓ is
+// not intercepted at that prompt (the safe side).
 
 export interface CommandSuggestConfig {
   enabled: boolean;
@@ -36,10 +36,10 @@ let blacklist: string[] = [];
 let getActiveSession: () => Session | undefined;
 let status: HTMLElement;
 let statusTimer: number | undefined;
-/** 送信中の依頼。同じタブで ↓ を重ねて押しても 1 本だけにする */
+/** The request in flight. Pressing ↓ repeatedly in the same tab still makes only one */
 let pending: { session: Session; seq: number } | null = null;
 let requestSeq = 0;
-/** IME の変換中か。textarea の compositionstart / end で持つ */
+/** Whether an IME conversion is in progress, tracked by the textarea's compositionstart / end */
 let composing = false;
 
 export function initCommandSuggest(
@@ -61,13 +61,13 @@ export function initCommandSuggest(
   status.setAttribute("aria-live", "polite");
   container.appendChild(status);
 
-  // xterm のリスナーは textarea に付いているので、capture で先に受けて止める
+  // xterm's listeners are on the textarea, so receive it first in the capture phase and stop it
   document.addEventListener("keydown", handleKeydown, true);
   document.addEventListener("compositionstart", () => { composing = true; }, true);
   document.addEventListener("compositionend", () => { composing = false; }, true);
 }
 
-/** 送信中の提案を捨てる。タブを切り替えた時に呼ぶ (戻ってきても古い提案を貼らない) */
+/** Discard the pending suggestion. Called on tab switch (so a stale one is not pasted after coming back) */
 export function cancelCommandSuggest(): void {
   if (pending === null) {
     return;
@@ -81,7 +81,7 @@ function handleKeydown(e: KeyboardEvent): void {
   if (e.key !== "ArrowDown" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) {
     return;
   }
-  // WebKit は変換中のキーを keyCode 229 で送る
+  // WebKit sends keys during a conversion with keyCode 229
   if (composing || e.isComposing || e.keyCode === 229) {
     return;
   }
@@ -130,7 +130,7 @@ async function requestSuggestion(session: Session): Promise<void> {
       revision: context.revision,
     }, revision);
     if (!pasteable) {
-      // 待つ間に打った・プロンプトを離れた・タブを切り替えた。黙って捨てる
+      // Typed, left the prompt, or switched tabs while waiting. Discard silently
       hideStatus();
       return;
     }
@@ -140,7 +140,7 @@ async function requestSuggestion(session: Session): Promise<void> {
     }
     hideStatus();
     session.userInteracted = true;
-    // 貼り付けとして送る (bracketed paste ならキーバインドに化けない)。Enter は送らない
+    // Send it as a paste (with bracketed paste it does not turn into key bindings). Enter is not sent
     session.terminal.paste(command);
   } catch (error) {
     if (seq === requestSeq) {

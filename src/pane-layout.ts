@@ -1,7 +1,7 @@
-// ペイン分割の配置計算 (tabs.ts から使う)。DOM にも Tauri にも触らないので、
-// `pnpm test:panes` で node から直接動かせる。
+// Layout calculations for split panes (used from tabs.ts). It touches neither the DOM nor Tauri, so
+// `pnpm test:panes` can run it directly from node.
 
-/** 縦横それぞれの最大分割数 (ブレークポイント 3 つ) */
+/** Maximum number of splits in each direction (3 breakpoints) */
 export const MAX_SPLITS = 4;
 
 export interface Grid {
@@ -10,12 +10,12 @@ export interface Grid {
 }
 
 /**
- * グリッドのセル。`row * MAX_SPLITS + col` で表す。グリッドの大きさに依らない番号なので、
- * 列や行が増減しても同じ位置のセルは同じ番号のまま残る。
+ * A cell of the grid, numbered `row * MAX_SPLITS + col`. The number does not depend on the grid size, so
+ * the cell at the same position keeps the same number when columns or rows are added or removed.
  */
 export type Slot = number;
 
-/** スロットごとのセッション id と、フォーカス中のスロット */
+/** The session id for each slot, and the focused slot */
 export interface Layout {
   slots: Map<Slot, number>;
   focused: Slot;
@@ -36,8 +36,8 @@ export function colOf(slot: Slot): number {
 }
 
 /**
- * 表示領域の大きさから分割数を決める。値を「超えた」ブレークポイントの数だけ増える
- * (ちょうど同じ幅では増えない)。
+ * Decide the number of splits from the size of the display area. It grows by the number of breakpoints
+ * the value "exceeds" (being exactly equal does not add one).
  */
 export function gridFor(
   width: number,
@@ -50,7 +50,7 @@ export function gridFor(
   return { cols: splits(width, columnBreakpoints), rows: splits(height, rowBreakpoints) };
 }
 
-/** グリッドのスロットを読み順 (左上から右へ、次の行へ) で返す */
+/** Return the grid's slots in reading order (from top left to the right, then the next row) */
 export function slotsOf(grid: Grid): Slot[] {
   const slots: Slot[] = [];
   for (let row = 0; row < grid.rows; row++) {
@@ -61,12 +61,12 @@ export function slotsOf(grid: Grid): Slot[] {
   return slots;
 }
 
-/** グリッドの外のスロットを、行と列をそれぞれ端に寄せた位置へ移す */
+/** Move slots outside the grid to the position with the row and column each clamped to the edge */
 export function clampToGrid(slot: Slot, grid: Grid): Slot {
   return slotAt(Math.min(rowOf(slot), grid.rows - 1), Math.min(colOf(slot), grid.cols - 1));
 }
 
-/** 隣のスロット。端なら null (回り込まない) */
+/** The adjacent slot. null at the edge (no wrapping) */
 export function neighbor(slot: Slot, grid: Grid, direction: Direction): Slot | null {
   const row = rowOf(slot) + (direction === "down" ? 1 : direction === "up" ? -1 : 0);
   const col = colOf(slot) + (direction === "right" ? 1 : direction === "left" ? -1 : 0);
@@ -76,7 +76,7 @@ export function neighbor(slot: Slot, grid: Grid, direction: Direction): Slot | n
   return slotAt(row, col);
 }
 
-/** ペイン数が変わった時、タブの表示順でグループを作り直す */
+/** When the pane count changes, rebuild the groups in the tabs' display order */
 export function groupTabs<T>(tabs: readonly T[], capacity: number): T[][] {
   const groups: T[][] = [];
   for (let index = 0; index < tabs.length; index += capacity) {
@@ -85,7 +85,7 @@ export function groupTabs<T>(tabs: readonly T[], capacity: number): T[][] {
   return groups;
 }
 
-/** ドロップ位置へ挿入し、収まりきらないタブは直後のグループへ移す */
+/** Insert at the drop position, and move tabs that no longer fit into the next group */
 export function moveTab<T>(groups: T[][], tab: T, target: T, before: boolean, capacity: number): void {
   const source = groups.find((group) => group.includes(tab));
   const destination = groups.find((group) => group.includes(target));
@@ -103,7 +103,7 @@ export function moveTab<T>(groups: T[][], tab: T, target: T, before: boolean, ca
   }
 }
 
-/** 選んだグループだけを、左上から順にグリッドに置く */
+/** Place only the selected group on the grid, in order from the top left */
 export function layoutForGroup(
   order: readonly number[],
   grid: Grid,
@@ -122,7 +122,7 @@ export function layoutForGroup(
   return { slots, focused };
 }
 
-/** スロットの位置と大きさ (表示領域に対する %) */
+/** Position and size of a slot (in % of the display area) */
 export function slotRect(
   slot: Slot,
   grid: Grid,

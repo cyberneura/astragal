@@ -8,7 +8,7 @@ window.addEventListener("load", async () => {
   } catch (e) {
     console.error("astragal: failed to load the third-party notices", e);
   }
-  // about.ts と同じ理由で、DOM を埋めてからウインドウを出してもらう。
+  // For the same reason as about.ts, ask for the window to be shown only after the DOM is filled.
   invoke("licenses_window_ready").catch((e: unknown) => {
     console.error("astragal: failed to show the licenses window", e);
   });

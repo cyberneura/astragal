@@ -1,25 +1,25 @@
 // ── Platform ─────────────────────────────────────────────────────────────────
 //
-// 配布先は macOS と Windows の 2 つだけなので、Windows (WebView2) かどうかだけを見る。
-// WebView2 の UA は "Windows NT" を含む。それ以外は macOS として扱う。
+// The only distribution targets are macOS and Windows, so we only check whether it is Windows (WebView2).
+// WebView2's UA contains "Windows NT". Anything else is treated as macOS.
 
 export const IS_WINDOWS = navigator.userAgent.includes("Windows");
 
 /**
- * アプリのショートカットと URL のクリックに使う修飾キー。macOS は Cmd、Windows は Ctrl。
- * Windows でタブやフォントを操作するショートカットは、シェルのキー (Ctrl+W 等) と
- * ぶつからないよう Ctrl+Shift にしている (tabs.ts)。
+ * The modifier key for app shortcuts and URL clicks: Cmd on macOS, Ctrl on Windows.
+ * On Windows, the shortcuts that operate tabs and fonts use Ctrl+Shift so they do not collide
+ * with the shell's keys (Ctrl+W etc.) (tabs.ts).
  */
 export function primaryModifierHeld(e: KeyboardEvent | MouseEvent): boolean {
   return IS_WINDOWS ? e.ctrlKey : e.metaKey;
 }
 
-/** ツールチップ等に出すショートカットの表記 */
+/** How shortcuts are written in tooltips and the like */
 export function shortcutLabel(mac: string, windows: string): string {
   return IS_WINDOWS ? windows : mac;
 }
 
-/** CSS から OS ごとの見た目を切り替えられるよう、html に印を付ける */
+/** Mark the html element so CSS can switch the look per OS */
 export function applyPlatformClass(): void {
   document.documentElement.classList.toggle("platform-windows", IS_WINDOWS);
 }

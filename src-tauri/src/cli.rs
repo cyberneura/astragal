@@ -1,14 +1,15 @@
-//! コマンドラインからの起動 (`astragal -e 'cmd'`) と、`/usr/local/bin` へのコマンドの導入。
+//! Launching from the command line (`astragal -e 'cmd'`) and installing the command into `/usr/local/bin`.
 
 use base64::Engine;
 use std::path::{Path, PathBuf};
 
-/// ログイン時の自動起動で付ける引数。付いていたら main を出さずメニューバーだけに常駐する
+/// Argument added by auto-start at login. If present, the app stays resident in the menu bar only,
+/// without showing the main window
 pub const MINIMIZED_ARG: &str = "--minimized";
 const WORKING_DIRECTORY_ARG: &str = "--working-directory";
-/// `-e` のコマンドを base64 (URL safe) で包んで渡す内部用の引数。Windows の
-/// single-instance は argv を `|` で連結・分割して本体へ送るので、パイプを含む
-/// コマンドが割れる (`forward_without_pipes`)
+/// Internal argument that passes the `-e` command wrapped in base64 (URL safe). Windows
+/// single-instance joins and splits argv on `|` when forwarding it to the primary instance, so a
+/// command containing a pipe gets split (`forward_without_pipes`)
 const EXEC_BASE64_ARG: &str = "--exec-base64=";
 
 pub const USAGE: &str = "\
@@ -27,7 +28,7 @@ Options:
   -h, --help                    Show this help
 ";
 
-/// コマンドラインの解釈結果
+/// Result of parsing the command line
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct CliArgs {
     pub exec: Option<String>,
@@ -37,18 +38,18 @@ pub struct CliArgs {
 }
 
 impl CliArgs {
-    /// 新しいタブを開く要求か (オプション無しなら既存のウインドウを出すだけ)
+    /// Whether this requests opening a new tab (with no options, it only shows the existing window)
     pub fn opens_tab(&self) -> bool {
         self.exec.is_some() || self.working_directory.is_some()
     }
 }
 
-/// argv (先頭はプログラム名) を解釈する。
+/// Parses argv (the first element is the program name).
 ///
-/// `-e` は xterm / Alacritty / Ghostty と同じく残りの引数をすべてコマンドとして取る。
-/// 引数が 1 つならシェルへそのまま渡し (パイプを書ける)、複数なら 1 つずつ引用して
-/// 繋ぐ (`-e ls "my dir"` で空白入りの引数が割れないように)。Windows では複数を
-/// エラーにする (`quote_arg`)。
+/// Like xterm / Alacritty / Ghostty, `-e` takes all the remaining arguments as the command.
+/// A single argument is passed to the shell as is (so it can contain pipes); multiple arguments are
+/// quoted one by one and joined (so that `-e ls "my dir"` does not split an argument containing
+/// spaces). On Windows, multiple arguments are an error (`quote_arg`).
 pub fn parse<I: IntoIterator<Item = S>, S: AsRef<str>>(args: I) -> Result<CliArgs, String> {
     let args: Vec<String> = args
         .into_iter()
@@ -98,7 +99,7 @@ pub fn parse<I: IntoIterator<Item = S>, S: AsRef<str>>(args: I) -> Result<CliArg
                 } else if let Some(dir) = arg.strip_prefix("--working-directory=") {
                     parsed.working_directory = Some(PathBuf::from(dir));
                 } else if arg.starts_with("-psn_") {
-                    // 古い macOS の LaunchServices が付けるプロセス番号。意味は無い
+                    // Process serial number added by old macOS LaunchServices. It has no meaning
                 } else {
                     return Err(format!("unknown argument: {arg}"));
                 }
@@ -124,15 +125,15 @@ fn quote_arg(arg: &str) -> Result<String, String> {
         .map_err(|_| "the command contains a NUL character".to_string())
 }
 
-/// cmd と PowerShell では引用の規則が違い、cmd の `&` `|` `^` は引用しても安全に
-/// 包み切れない。1 つの文字列で渡してもらう
+/// cmd and PowerShell have different quoting rules, and cmd's `&` `|` `^` cannot be wrapped safely
+/// even when quoted. Ask for the command as a single string
 #[cfg(windows)]
 fn quote_arg(_arg: &str) -> Result<String, String> {
     Err("on Windows, pass the command as one argument: -e \"COMMAND ARGS\"".to_string())
 }
 
-/// シェルにコマンド文字列を実行させる引数。cmd と PowerShell は `-c` を受け付けない。
-/// wsl.exe はシェルではなく起動口なので、distro の中の sh に `-c` で渡す
+/// Arguments that make the shell run a command string. cmd and PowerShell do not accept `-c`.
+/// wsl.exe is a launcher, not a shell, so the command is passed with `-c` to sh inside the distro
 pub fn shell_exec_args(shell: &Path) -> &'static [&'static str] {
     let name = shell
         .file_stem()
@@ -146,7 +147,7 @@ pub fn shell_exec_args(shell: &Path) -> &'static [&'static str] {
     }
 }
 
-/// タブで実行する内容。`create_terminal` が `id` で取り出して使う
+/// What to run in a tab. `create_terminal` looks it up by `id` and uses it
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchRequest {
     pub id: u32,
@@ -154,14 +155,14 @@ pub struct LaunchRequest {
     pub cwd: Option<PathBuf>,
 }
 
-/// タブを開く要求に変換する。`fallback_cwd` は呼び出し元プロセスの cwd で、
-/// `--working-directory` が無い時に `-e` のタブの開始位置に使う。
+/// Converts this into a request to open a tab. `fallback_cwd` is the calling process's cwd, used as
+/// the starting directory of the `-e` tab when there is no `--working-directory`.
 pub fn launch_request(
     id: u32,
     args: &CliArgs,
     fallback_cwd: Option<&Path>,
 ) -> Option<LaunchRequest> {
-    // `--help -e cmd` でコマンドを実行しない
+    // Do not run the command for `--help -e cmd`
     if args.help || !args.opens_tab() {
         return None;
     }
@@ -179,18 +180,19 @@ pub fn launch_request(
 
 // ── Relaunch from a terminal (macOS) ─────────────────────────────────────────
 
-/// ターミナルから .app の中のバイナリが直接起動された時、LaunchServices 経由で
-/// 起動し直す。このプロセスが本体になると、ターミナルの子として残り、タブを閉じた
-/// 時の SIGHUP で落ちる。
+/// When the binary inside the .app is launched directly from a terminal, relaunch it through
+/// LaunchServices. If this process became the primary instance, it would stay a child of the
+/// terminal and die from SIGHUP when the tab is closed.
 ///
-/// 起動し直したプロセスの cwd は `/` になるので、`-e` の開始位置は
-/// `--working-directory` で明示して渡す。起動済みなら、起動し直したプロセスが
-/// single-instance の仕組みで本体へ引数を送って終わる。
+/// The relaunched process's cwd is `/`, so the starting directory for `-e` is passed explicitly with
+/// `--working-directory`. If the app is already running, the relaunched process sends the arguments
+/// to the primary instance through the single-instance mechanism and exits.
 ///
-/// 戻り値は終了コード。`None` ならこのプロセスがそのまま本体として動く。
+/// Returns the exit code. `None` means this process keeps running as the primary instance.
 #[cfg(target_os = "macos")]
 pub fn relaunch_from_terminal() -> Option<i32> {
-    // LaunchServices (open / Finder / Dock / LaunchAgent) から起動されたプロセスの親は launchd
+    // The parent of a process launched from LaunchServices (open / Finder / Dock / LaunchAgent) is
+    // launchd
     if std::os::unix::process::parent_id() == 1 {
         return None;
     }
@@ -238,7 +240,7 @@ pub fn relaunch_from_terminal() -> Option<i32> {
     }
 }
 
-/// `Foo.app/Contents/MacOS/foo` から `Foo.app` を返す。バンドルの外 (dev 実行) なら `None`
+/// Returns `Foo.app` from `Foo.app/Contents/MacOS/foo`. `None` outside a bundle (dev run)
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn app_bundle(exe: &Path) -> Option<PathBuf> {
     let macos_dir = exe.parent()?;
@@ -250,11 +252,12 @@ fn app_bundle(exe: &Path) -> Option<PathBuf> {
     is_bundle.then(|| bundle.to_path_buf())
 }
 
-/// 本体へ渡す引数。cwd は呼び出し元で解決して明示する (受け取る側の cwd は当てにならない)。
+/// Arguments passed to the primary instance. The cwd is resolved on the calling side and passed
+/// explicitly (the receiving side's cwd cannot be relied on).
 ///
-/// 引数は String で受け渡すので、UTF-8 でないパスは表せない。`display()` で置換文字に
-/// 化けたパスを渡すと別の場所でタブが開くので、エラーにする (APFS / HFS+ では起きず、
-/// ネットワークボリューム等でだけありうる)
+/// Arguments are passed as String, so non-UTF-8 paths cannot be represented. Passing a path mangled
+/// into replacement characters by `display()` would open the tab somewhere else, so it is an error
+/// (this does not happen on APFS / HFS+, only on network volumes and the like)
 fn forwarded_args(request: LaunchRequest, encode_exec: bool) -> Result<Vec<String>, String> {
     let mut forwarded = Vec::new();
     if let Some(dir) = request.cwd {
@@ -279,15 +282,16 @@ fn forwarded_args(request: LaunchRequest, encode_exec: bool) -> Result<Vec<Strin
     Ok(forwarded)
 }
 
-/// 引数に `|` があれば、`-e` を base64 で包んだ引数で自分を起動し直す (Windows)。
+/// If an argument contains `|`, relaunch itself with `-e` wrapped in a base64 argument (Windows).
 ///
-/// Windows の single-instance は argv を `|` で連結し、本体側で `|` で分割する。
-/// パイプを含むコマンドがそのまま届くと別の引数に割れるので、送る前に `|` を消す。
-/// 戻り値は終了コード。`None` ならこのプロセスがそのまま続ける。
+/// Windows single-instance joins argv with `|` and splits it on `|` in the primary instance.
+/// A command containing a pipe would arrive split into separate arguments, so `|` is removed before
+/// sending.
+/// Returns the exit code. `None` means this process keeps going.
 #[cfg(windows)]
 pub fn forward_without_pipes() -> Option<i32> {
     let argv: Vec<String> = std::env::args().collect();
-    // 起動し直した後のプロセスでは繰り返さない
+    // Do not repeat this in the relaunched process
     if argv.iter().any(|arg| arg.starts_with(EXEC_BASE64_ARG))
         || !argv.iter().skip(1).any(|arg| arg.contains('|'))
     {
@@ -297,10 +301,11 @@ pub fn forward_without_pipes() -> Option<i32> {
     let cwd = std::env::current_dir().ok();
     let request = launch_request(0, &parsed, cwd.as_deref())?;
     let forwarded = forwarded_args(request, true).ok()?;
-    // 包むのはコマンドだけ。作業ディレクトリに `|` が残る (Windows のパスには使えない
-    // 文字なので誤入力) なら起動し直さない。起動し直した先でも `|` が見つかり終わらなく
-    // なるため。このまま続ければ、起動済みなら本体が割れた引数の誤りをダイアログで出し、
-    // 未起動ならこのプロセスが本体になる
+    // Only the command is wrapped. If a `|` remains in the working directory (it cannot be used in
+    // Windows paths, so it is a typo), do not relaunch, because the relaunched process would find `|`
+    // too and never finish. If this process just continues, the primary instance (if running) reports
+    // the error in the split arguments in a dialog, and otherwise this process becomes the primary
+    // instance
     if forwarded.iter().any(|arg| arg.contains('|')) {
         return None;
     }
@@ -319,11 +324,11 @@ pub fn forward_without_pipes() -> Option<i32> {
 #[cfg(target_os = "macos")]
 pub const INSTALL_PATH: &str = "/usr/local/bin/astragal";
 
-/// `/usr/local/bin/astragal` にこのバイナリへのシンボリックリンクを作る。
+/// Creates a symbolic link to this binary at `/usr/local/bin/astragal`.
 ///
-/// 書き込めなければ (Apple Silicon では `/usr/local/bin` が root 所有か存在しない)
-/// 管理者権限で作り直す。成功ならリンク先を返す。`Ok(None)` はユーザーが
-/// 認証をキャンセルした。
+/// If it cannot be written (on Apple Silicon `/usr/local/bin` is owned by root or does not exist), it
+/// is created again with administrator privileges. Returns the link target on success. `Ok(None)`
+/// means the user cancelled authentication.
 #[cfg(target_os = "macos")]
 pub fn install_command() -> Result<Option<PathBuf>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -343,8 +348,8 @@ pub fn install_command() -> Result<Option<PathBuf>, String> {
         return Ok(Some(target));
     }
 
-    // パスは argv で渡して AppleScript の quoted form で引用させる。文字列に埋め込むと
-    // パス中の引用符でスクリプトが壊れる
+    // Pass the path in argv and let AppleScript quote it with quoted form. Embedding it in the string
+    // would let quotes in the path break the script
     let output = std::process::Command::new("/usr/bin/osascript")
         .args([
             "-e",
@@ -365,7 +370,7 @@ pub fn install_command() -> Result<Option<PathBuf>, String> {
         return Ok(Some(target));
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // ユーザーが認証ダイアログをキャンセルした (errAEEventNotPermitted ではなく userCanceled)
+    // The user cancelled the authentication dialog (userCanceled, not errAEEventNotPermitted)
     if stderr.contains("(-128)") {
         return Ok(None);
     }
@@ -380,11 +385,11 @@ fn replace_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
-/// リンク先にしてよい実行ファイルか。
+/// Whether the executable may be the link target.
 ///
-/// canonicalize しない (`autostart_entry` と同じ理由。版ごとの実体を指すと更新で切れる)。
-/// Gatekeeper の App Translocation で動いている時は、毎回変わる読み取り専用の場所に
-/// いるので、そこを指すリンクは次の起動で切れる。
+/// Not canonicalized (for the same reason as `autostart_entry`: pointing at the per-version real path
+/// breaks on update). When running under Gatekeeper's App Translocation, it is in a read-only location
+/// that changes every time, so a link pointing there breaks on the next launch.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn install_target(exe: &Path) -> Result<PathBuf, String> {
     if exe.to_string_lossy().contains("/AppTranslocation/") {

@@ -1,4 +1,4 @@
-// Settings ウインドウの純粋な部品 (src/settings-fields.ts) のテスト。
+// Tests for the pure parts of the Settings window (src/settings-fields.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {

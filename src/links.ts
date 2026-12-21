@@ -3,16 +3,16 @@ import type { IDisposable, ILink, ILinkProvider, Terminal } from "xterm";
 import { WebLinksAddon } from "xterm-addon-web-links";
 import { primaryModifierHeld } from "./platform";
 
-// ── Cmd キーの押下状態 ────────────────────────────────────────────────────────
+// ── Cmd key state ─────────────────────────────────────────────────────────────
 //
-// macOS の Terminal.app / iTerm2 に合わせて、Cmd を押している間だけ URL をリンクとして
-// 扱う。押していない間は下線もポインタカーソルも出さないので、見た目と「クリックで
-// 開けるかどうか」が一致する。素のクリックとドラッグは選択のまま残る。
+// Like macOS Terminal.app / iTerm2, URLs are treated as links only while Cmd is held. While it is not
+// held there is no underline or pointer cursor, so the appearance matches whether a click will open
+// it. Plain clicks and drags stay as selection.
 //
-// 押下状態は webview ごとに 1 つで足りるのでモジュールに置く。ウインドウ (main /
-// small) は別々の webview なので、それぞれが自分の分を持つ。
+// One pressed state per webview is enough, so it lives in the module. The windows (main /
+// small) are separate webviews, so each has its own.
 //
-// Windows では Cmd の代わりに Ctrl を見る (platform.ts)。以下の「Cmd」は読み替える。
+// On Windows, Ctrl is checked instead of Cmd (platform.ts). Read "Cmd" below accordingly.
 
 type MetaHeldListener = (held: boolean) => void;
 
@@ -34,28 +34,28 @@ function watchMetaKey(): void {
   }
   watchingMetaKey = true;
 
-  // xterm は入力用の textarea でキーイベントを止めるので、bubble では取りこぼす。
-  // mousemove も見るのは、Cmd を押したままウインドウの外から入ってきた場合に
-  // keydown が届かないため。
+  // xterm stops key events at its input textarea, so the bubble phase misses them.
+  // mousemove is watched too because, when the pointer enters from outside the window with Cmd held,
+  // no keydown arrives.
   const sync = (event: KeyboardEvent | MouseEvent): void =>
     setMetaHeld(primaryModifierHeld(event));
   window.addEventListener("keydown", sync, true);
   window.addEventListener("keyup", sync, true);
   window.addEventListener("mousemove", sync, true);
 
-  // Cmd+Tab や Cmd+H でアプリを離れると keyup は届かない。押しっぱなしの扱いで
-  // 戻ってくると、Cmd を離しているのにクリックでリンクが開いてしまう。
+  // Leaving the app with Cmd+Tab or Cmd+H means keyup never arrives. If it is still treated as held
+  // when we come back, clicking would open a link even though Cmd has been released.
   window.addEventListener("blur", () => setMetaHeld(false));
 }
 
-// ── リンクの提供 ─────────────────────────────────────────────────────────────
+// ── Providing links ──────────────────────────────────────────────────────────
 
 /**
- * WebLinksAddon が作るリンクプロバイダをそのまま使い、装飾だけ Cmd で切り替える。
+ * Use the link provider that WebLinksAddon creates as is, and only toggle its decorations with Cmd.
  *
- * URL の検出と、ソフトラップで複数行に折り返された URL の連結は addon 側の
- * LinkComputer が行う (折り返しの前後の行を連結してから正規表現を掛け、複数行に
- * またがる範囲を返す)。ここでその処理を書き直さないための構成。
+ * Detecting URLs, and joining URLs that soft-wrap across lines, is done by the addon's
+ * LinkComputer (it joins the lines around the wrap before applying the regex, and returns ranges
+ * spanning several lines). This structure avoids rewriting that logic here.
  */
 class MetaKeyLinkProvider implements ILinkProvider {
   private _links: ILink[] = [];
@@ -73,9 +73,9 @@ class MetaKeyLinkProvider implements ILinkProvider {
   }
 
   /**
-   * ホバー中のリンクの装飾を今の Cmd の状態に合わせる。xterm はホバー中のリンクの
-   * decorations をアクセサに差し替えて監視しているので (Linkifier2)、後から書き換える
-   * とその場で下線とカーソルに反映される。ホバー中でないリンクへの代入は何も起こさない。
+   * Match the hovered link's decorations to the current Cmd state. xterm replaces the hovered link's
+   * decorations with accessors and watches them (Linkifier2), so writing them later is reflected
+   * in the underline and cursor immediately. Assigning to a link that is not hovered does nothing.
    */
   public syncDecorations(held: boolean): void {
     this._links.forEach((link) => {
@@ -88,11 +88,11 @@ class MetaKeyLinkProvider implements ILinkProvider {
 }
 
 /**
- * WebLinksAddon が登録するリンクプロバイダを取り出す。
+ * Get the link provider that WebLinksAddon registers.
  *
- * addon はプロバイダを公開していない (typings が WebLinksAddon しか出していない) ため、
- * activate している間だけ terminal の registerLinkProvider を差し替えて受け取る。
- * activate は同期なので、差し替えは呼び出しの間だけで閉じる。
+ * The addon does not expose the provider (its typings only export WebLinksAddon), so we
+ * replace the terminal's registerLinkProvider while activating and receive it there.
+ * activate is synchronous, so the replacement is confined to the duration of the call.
  */
 function createWebLinkProvider(
   terminal: Terminal,
@@ -110,7 +110,7 @@ function createWebLinkProvider(
   try {
     new WebLinksAddon(handler).activate(terminal);
   } finally {
-    // 自分が足した own property を消すと、クラスの実装が再び見えるようになる
+    // Deleting the own property we added makes the class implementation visible again
     delete (capture as Partial<Terminal>).registerLinkProvider;
   }
 
@@ -121,11 +121,11 @@ function createWebLinkProvider(
 }
 
 /**
- * Cmd+左クリックで既定のブラウザへ渡す。
+ * Cmd+left-click hands the link to the default browser.
  *
- * xterm の既定のハンドラは window.open を使うが、WKWebView は新規ウインドウの生成要求を
- * 受けるデリゲートが無いと null を返す。Tauri はそのデリゲートを既定では設定しないため、
- * この webview では window.open では何も開かない。opener プラグインを通す。
+ * xterm's default handler uses window.open, but WKWebView returns null for new-window requests
+ * unless a delegate handles them. Tauri does not set that delegate by default, so
+ * window.open opens nothing in this webview. Go through the opener plugin.
  */
 function openLink(event: MouseEvent, uri: string): void {
   if (!primaryModifierHeld(event) || event.button !== 0) {
@@ -137,14 +137,14 @@ function openLink(event: MouseEvent, uri: string): void {
 }
 
 /**
- * ターミナルに URL のリンクを組み込む。戻り値を dispose すると解除される。
+ * Add URL links to the terminal. Disposing the return value removes them.
  */
 export function enableLinks(terminal: Terminal): IDisposable {
   watchMetaKey();
 
-  // OSC 8 のハイパーリンク (ls --hyperlink や gh が出すもの) も同じ扱いにする。xterm の
-  // 既定のハンドラは confirm() を出してから window.open を呼ぶので、この webview では
-  // 確認だけ出て何も開かない。こちらの装飾は xterm が常に付ける仕様で、Cmd では切れない。
+  // Treat OSC 8 hyperlinks (as emitted by ls --hyperlink or gh) the same way. xterm's
+  // default handler shows confirm() and then calls window.open, so in this webview only the
+  // confirmation appears and nothing opens. xterm always decorates these, so Cmd cannot turn that off.
   terminal.options.linkHandler = { activate: openLink };
 
   const provider = new MetaKeyLinkProvider(createWebLinkProvider(terminal, openLink));

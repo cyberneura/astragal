@@ -17,8 +17,8 @@ VERSION="${VERSION#v}"
 
 command -v komac >/dev/null || { echo "komac is not installed (brew install komac)." >&2; exit 1; }
 
-# cyberneura は classic PAT を拒否するので、CI の secret ではなく gh のログイントークン
-# (OAuth App のトークン) を使う。数時間で期限が切れて gh が更新するので、CI には置けない
+# cyberneura rejects classic PATs, so use gh's login token (an OAuth App token) rather than a
+# CI secret. It expires in a few hours and gh refreshes it, so it cannot be stored in CI
 GITHUB_TOKEN="$(gh auth token)"
 [ -n "$GITHUB_TOKEN" ] || { echo "gh is not logged in (gh auth login)." >&2; exit 1; }
 export GITHUB_TOKEN
@@ -28,7 +28,8 @@ url=$(gh api "repos/${REPO}/releases/tags/v${VERSION}" \
   --jq '.assets[] | select(.name | test("_x64-setup\\.exe$")) | .browser_download_url')
 [ -n "$url" ] || { echo "Release v${VERSION} has no *_x64-setup.exe asset (or is not published)." >&2; exit 1; }
 
-# 200 なら有る、404 なら無い。それ以外 (rate limit・障害) は判定できないので止める
+# 200 means it exists, 404 means it does not. Anything else (rate limit, outage) cannot be
+# decided, so stop
 exists() {
   status=$(gh api "repos/microsoft/winget-pkgs/contents/$1" --silent --include 2>/dev/null \
     | head -n 1 | awk '{print $2}' || true)

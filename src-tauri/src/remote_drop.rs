@@ -1,28 +1,30 @@
-//! ファイルのドロップで、タブが ssh で繋いでいるホストへ scp で送る (CYBERNEURA-DEV-1177)。
+//! Dropping a file onto a tab sends it with scp to the host the tab is connected to over ssh
+//! (CYBERNEURA-DEV-1177).
 //!
-//! タブの pty の前面のプロセスグループのリーダーが `ssh` の時だけ対象にする。その argv を
-//! ssh と同じ規則で読み、接続に効くオプションを scp のオプションに組み替えて、同じ接続先へ
-//! 送る。シェルの中で ssh を打ち直したり、ssh の設定を推測したりはしない
-//! (`~/.ssh/config` は scp もそのまま読む)。
+//! Only applies when the leader of the foreground process group of the tab's pty is `ssh`. Its argv is
+//! read with the same rules as ssh, the options that affect the connection are rewritten as scp
+//! options, and the file is sent to the same destination. It never retypes ssh inside the shell or
+//! guesses the ssh configuration (scp reads `~/.ssh/config` as is).
 //!
-//! - scp は `BatchMode=yes` で起動する。GUI から起動した scp には端末が無く、パスワードや
-//!   パスフレーズを尋ねられると答えようがないため。鍵 (エージェント) か、ssh の
-//!   ControlMaster で繋いでいる接続先だけで送れる
-//! - エージェントのソケットは ssh のプロセスの環境変数 (`SSH_AUTH_SOCK`) を引き継ぐ。
-//!   シェルの rc で 1Password などのエージェントに向けていると、アプリの環境とは違うため
-//! - 送り先のディレクトリは確認ダイアログで利用者が決める (既定はホームディレクトリ)。
-//!   リモートのシェルが今いるディレクトリは手元からは分からない
-//! - Windows は前面のプロセスを取れない (ConPTY) ので対象外
+//! - scp is started with `BatchMode=yes`. An scp started from the GUI has no terminal, so it has no way
+//!   to answer if it is asked for a password or passphrase. Only destinations reachable with a key
+//!   (agent) or over an ssh ControlMaster connection can be sent to
+//! - The agent socket is inherited from the ssh process's environment (`SSH_AUTH_SOCK`), because a
+//!   shell rc may point it at an agent such as 1Password, which differs from the app's environment
+//! - The user picks the destination directory in the confirmation dialog (home directory by default).
+//!   The remote shell's current directory cannot be known from the local side
+//! - Windows is not supported, because the foreground process cannot be obtained (ConPTY)
 
 use serde::Serialize;
 
-/// ssh の getopt の optstring (OpenSSH 9.x の ssh.c)。`:` の付いた文字は値を取る
+/// The optstring of ssh's getopt (ssh.c in OpenSSH 9.x). Characters followed by `:` take a value
 const SSH_OPTSTRING: &str = "1246ab:c:e:fgi:kl:m:no:p:qstvxAB:CD:E:F:GI:J:KL:MNO:P:Q:R:S:TVw:W:XYy";
 
-/// 対話の接続ではない (設定の表示、制御コマンド、標準入出力の転送など) ことを示すオプション
+/// Options that indicate a non-interactive connection (printing the configuration, control commands,
+/// stdio forwarding, etc.)
 const NON_INTERACTIVE_FLAGS: &[char] = &['G', 'V', 'Q', 'O', 'W', 'f'];
 
-/// scp が自分で付けるか、scp では意味を持たない (付けると失敗する) `-o` の項目
+/// `-o` items that scp sets itself, or that mean nothing to scp (passing them makes it fail)
 const DROPPED_CONFIG_KEYS: &[&str] = &[
     "remotecommand",
     "requesttty",
@@ -33,8 +35,9 @@ const DROPPED_CONFIG_KEYS: &[&str] = &[
     "forkafterauthentication",
 ];
 
-/// ssh の値を取るオプションのうち、後から出た値が勝つもの (ssh.c が無条件に上書きする) と、
-/// それに当たる設定の項目。`-o` は先に出た値が勝つので、最後の値だけを先頭に置いて写す
+/// ssh options that take a value where the later value wins (ssh.c overwrites them unconditionally),
+/// and the corresponding config items. With `-o` the earlier value wins, so only the last value is
+/// copied, placed first
 const LAST_WINS_OPTIONS: &[(char, &str)] = &[
     ('b', "BindAddress"),
     ('B', "BindInterface"),
@@ -44,40 +47,41 @@ const LAST_WINS_OPTIONS: &[(char, &str)] = &[
     ('P', "Tag"),
 ];
 
-/// ドロップで送れる接続先
+/// A destination that a drop can send to
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget {
-    /// 確認ダイアログに出す接続先 (`user@host` や `host`、ポートの指定があれば `:port` も)
+    /// Destination shown in the confirmation dialog (`user@host` or `host`, plus `:port` if a port is given)
     pub label: String,
-    /// scp に渡すオプション (送り元と送り先より前)
+    /// Options passed to scp (before the source and destination)
     pub options: Vec<String>,
-    /// scp の送り先の `ホスト:` の部分 (IPv6 は `[::1]`)。user と port は `options` の `-o` で渡す
+    /// The `host:` part of the scp destination (IPv6 as `[::1]`). user and port are passed via `-o` in `options`
     pub host: String,
 }
 
 impl SshTarget {
-    /// 確認した接続と送る時の接続が同じかを比べるための値。表示用の `label` は `-o HostName` や
-    /// `-F` の違いを含まないので使えない。PID も含め、ssh を起動し直しただけでも別の接続として扱う
+    /// Value for checking that the confirmed connection and the connection used when sending are the
+    /// same. The display `label` cannot be used, because it does not include differences in `-o HostName`
+    /// or `-F`. It includes the PID, so even just restarting ssh counts as a different connection
     pub fn identity(&self, pid: i32) -> String {
         format!("{pid}\u{0}{}\u{0}{}", self.options.join("\u{0}"), self.host)
     }
 }
 
-/// フロントに返す接続先。`key` はそのまま送る時に返してもらう
+/// Destination returned to the frontend. The frontend passes `key` back unchanged when sending
 #[derive(Debug, Clone, Serialize)]
 pub struct DropTarget {
     pub label: String,
     pub key: String,
 }
 
-/// argv を ssh.c の getopt と同じ規則で読んだ 1 つ分
+/// One parsed item of argv, read with the same rules as getopt in ssh.c
 enum SshArg {
     Flag(char),
     Value(char, String),
     Destination(String),
 }
 
-/// `-o` の値 (`Key=value` か `Key value`) を、小文字の項目名と値に分ける
+/// Splits a `-o` value (`Key=value` or `Key value`) into a lowercase item name and a value
 fn config_entry(value: &str) -> (String, String) {
     let value = value.trim_start();
     let end = value
@@ -90,7 +94,7 @@ fn config_entry(value: &str) -> (String, String) {
     )
 }
 
-/// ssh の argv (argv[0] を含む) を読む。対話の ssh でなければ `None`
+/// Reads ssh's argv (including argv[0]). `None` if it is not an interactive ssh
 pub fn parse_ssh_argv(argv: &[String]) -> Option<SshTarget> {
     let program = argv.first()?;
     let name = program.rsplit('/').next().unwrap_or(program);
@@ -101,8 +105,8 @@ pub fn parse_ssh_argv(argv: &[String]) -> Option<SshTarget> {
     let mut args: Vec<SshArg> = Vec::new();
     let mut has_destination = false;
     let mut index = 1;
-    // ssh.c と同じく、接続先の後ろにオプションが続いていれば読み直す
-    // (`ssh host -p 2222` が通る)。`--` の後と、接続先の次の非オプションからはコマンド
+    // As in ssh.c, if options follow the destination, read them again (`ssh host -p 2222` works).
+    // After `--`, and from the next non-option after the destination, it is the command
     'again: loop {
         while index < argv.len() {
             let arg = &argv[index];
@@ -147,9 +151,9 @@ pub fn parse_ssh_argv(argv: &[String]) -> Option<SshTarget> {
         break;
     }
 
-    // ssh は user / port を「まだ決まっていなければ」で埋める (-l / -p / -o User / -o Port /
-    // 接続先の中の値のどれも、先に出たものが勝つ)。scp には全部 -o にして同じ順に渡し、
-    // 内側の ssh に同じ規則で選ばせる。表示用の値も同じ規則で選ぶ
+    // ssh fills user / port "only if not yet set" (for -l / -p / -o User / -o Port / the value in the
+    // destination, whichever comes first wins). For scp all of them become -o in the same order, so the
+    // inner ssh picks with the same rule. The display value is picked with the same rule too
     let mut options: Vec<String> = Vec::new();
     let mut last_wins: Vec<(char, String)> = Vec::new();
     let mut host: Option<String> = None;
@@ -181,8 +185,8 @@ pub fn parse_ssh_argv(argv: &[String]) -> Option<SshTarget> {
                 host = Some(dest_host);
             }
             SshArg::Value(option, value) => match option {
-                // 相対パスの設定ファイルは ssh の作業ディレクトリで読まれる。scp からは別の
-                // ファイルを読んで別のホストへ繋ぎうるので、対象にしない
+                // A config file with a relative path is read relative to ssh's working directory. From scp it
+                // could read a different file and connect to a different host, so this is not supported
                 'F' if !value.starts_with('/') && !value.starts_with('~') => return None,
                 'c' | 'F' | 'i' | 'J' => {
                     options.push(format!("-{option}"));
@@ -214,7 +218,8 @@ pub fn parse_ssh_argv(argv: &[String]) -> Option<SshTarget> {
                         last_wins.retain(|(o, _)| *o != option);
                         last_wins.push((option, value));
                     }
-                    // 転送 (-D / -L / -R / -w)、ログ (-E)、エスケープ文字 (-e) は送るのに関係しない
+                    // Forwarding (-D / -L / -R / -w), logging (-E) and the escape character (-e) are irrelevant
+                    // to sending
                 }
             },
         }
@@ -247,7 +252,7 @@ pub fn parse_ssh_argv(argv: &[String]) -> Option<SshTarget> {
     })
 }
 
-/// ssh の接続先 (`[user@]host` か `ssh://[user@]host[:port]`) を user / host / port に分ける
+/// Splits an ssh destination (`[user@]host` or `ssh://[user@]host[:port]`) into user / host / port
 fn parse_destination(destination: &str) -> Option<(Option<String>, String, Option<String>)> {
     if destination.is_empty() || destination.starts_with('-') {
         return None;
@@ -255,7 +260,7 @@ fn parse_destination(destination: &str) -> Option<(Option<String>, String, Optio
     if let Some(rest) = destination.strip_prefix("ssh://") {
         let authority = rest.split('/').next().unwrap_or(rest);
         let (user, hostport) = match authority.rsplit_once('@') {
-            // URI の user は URL エンコードできる (OpenSSH の parse_uri が urldecode する)
+            // The user in a URI can be URL-encoded (OpenSSH's parse_uri urldecodes it)
             Some((user, hostport)) => (Some(percent_decode(user)?), hostport),
             None => (None, authority),
         };
@@ -276,7 +281,7 @@ fn parse_destination(destination: &str) -> Option<(Option<String>, String, Optio
         }
         return Some((user, host, port.filter(|port| !port.is_empty())));
     }
-    // `user@host` の user には @ が入りうる (ssh も最後の @ で分ける)
+    // The user in `user@host` can contain @ (ssh also splits at the last @)
     let (user, host) = match destination.rsplit_once('@') {
         Some((user, host)) => (Some(user.to_string()), host.to_string()),
         None => (None, destination.to_string()),
@@ -287,7 +292,7 @@ fn parse_destination(destination: &str) -> Option<(Option<String>, String, Optio
     Some((user, host, None))
 }
 
-/// `%XX` を戻す。不正な並びと NUL は OpenSSH の urldecode と同じく失敗にする
+/// Decodes `%XX`. Invalid sequences and NUL fail, as in OpenSSH's urldecode
 fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -309,7 +314,7 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// scp の引数 (プログラム名を除く) を組み立てる
+/// Builds the scp arguments (excluding the program name)
 pub fn scp_args(
     target: &SshTarget,
     sources: &[String],
@@ -321,8 +326,8 @@ pub fn scp_args(
         args.push("-r".into());
     }
     args.extend(target.options.iter().cloned());
-    // ssh の -o は先に出た値が勝つので、ssh 側の指定より後ろに置いて既定値として効かせる。
-    // 繋がらない接続先で scp (と確認ダイアログ) を待たせ続けないため
+    // ssh's -o lets the earlier value win, so placing these after the ssh-side options makes them act as
+    // defaults. This keeps scp (and the confirmation dialog) from waiting forever on an unreachable host
     args.extend(["-o".into(), "ConnectTimeout=15".into()]);
     args.push("--".into());
     args.extend(sources.iter().cloned());
@@ -330,8 +335,9 @@ pub fn scp_args(
     args
 }
 
-/// 送り先のディレクトリを scp の送り先のパスにする。空と `~` はホームディレクトリ。
-/// 末尾に `/` を付けて、ディレクトリが無い時にその名前のファイルを作らせない
+/// Turns the destination directory into the scp destination path. Empty and `~` mean the home
+/// directory. A trailing `/` is added so that a file with that name is not created when the directory
+/// does not exist
 fn remote_path(remote_dir: &str) -> String {
     let dir = remote_dir.trim();
     if dir.is_empty() || dir == "~" || dir == "~/" {
@@ -344,9 +350,9 @@ fn remote_path(remote_dir: &str) -> String {
     }
 }
 
-/// macOS の `KERN_PROCARGS2` の中身から argv と環境変数を取り出す。
-/// 先頭に argc (int)、実行ファイルのパス、詰め物の NUL が続き、その後に argv と環境変数が
-/// NUL 区切りで並ぶ
+/// Extracts argv and the environment variables from the contents of macOS `KERN_PROCARGS2`.
+/// It starts with argc (int), the executable path and NUL padding, followed by argv and the
+/// environment variables separated by NUL
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn parse_procargs2(buffer: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
     let argc = i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?);
@@ -369,7 +375,7 @@ pub fn parse_procargs2(buffer: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
     Some((argv, env))
 }
 
-/// 環境変数の一覧 (`KEY=value`) から 1 つ引く
+/// Looks up one entry in a list of environment variables (`KEY=value`)
 pub fn env_value(env: &[String], key: &str) -> Option<String> {
     env.iter().find_map(|entry| {
         entry
@@ -379,12 +385,12 @@ pub fn env_value(env: &[String], key: &str) -> Option<String> {
     })
 }
 
-/// プロセスの argv と環境変数
+/// A process's argv and environment variables
 #[cfg(target_os = "macos")]
 pub fn process_args(pid: i32) -> Option<(Vec<String>, Vec<String>)> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size: libc::size_t = 0;
-    // SAFETY: 大きさを問い合わせるだけ (oldp が null)
+    // SAFETY: only queries the size (oldp is null)
     let rc = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
@@ -399,7 +405,7 @@ pub fn process_args(pid: i32) -> Option<(Vec<String>, Vec<String>)> {
         return None;
     }
     let mut buffer = vec![0u8; size];
-    // SAFETY: buffer は size バイトあり、sysctl は size を書いた長さに更新する
+    // SAFETY: buffer has size bytes, and sysctl updates size to the length it wrote
     let rc = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
@@ -483,7 +489,8 @@ mod tests {
         assert_eq!(t.options, argv("-o Port=2200"));
     }
 
-    // ssh は user / port を先に出た値で決める。-o に揃えて同じ順に渡せば、内側の ssh も同じものを選ぶ
+    // ssh picks user / port by the value that comes first. Passing them as -o in the same order makes the
+    // inner ssh pick the same ones
     #[test]
     fn the_first_user_and_port_win_like_ssh() {
         let t = target("ssh -l other me@host").unwrap();
@@ -499,7 +506,7 @@ mod tests {
         assert_eq!(t.options, argv("-o Port=2200 -o Port=2222"));
     }
 
-    // -S などは ssh が後から上書きするので、最後の値を先頭の -o にして必ず勝たせる
+    // ssh overwrites -S etc. later, so the last value goes into the first -o so that it always wins
     #[test]
     fn last_wins_options_go_first_with_the_last_value() {
         let t = target("ssh -o ControlPath=/o -S /a -S /b host").unwrap();
@@ -523,7 +530,7 @@ mod tests {
         assert_eq!(t.options, argv("-o User=user@foo -o Port=22"));
         assert!(target("ssh ssh://bad%4@host").is_none());
         assert!(target("ssh ssh://nul%00@host").is_none());
-        // URI でない接続先の user はそのまま (ssh も decode しない)
+        // The user of a non-URI destination is kept as is (ssh does not decode it either)
         assert_eq!(target("ssh a%40b@host").unwrap().label, "a%40b@host");
     }
 

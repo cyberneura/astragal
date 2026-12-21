@@ -1,10 +1,10 @@
 /* ── Small window (menu bar popover) ─────────────────────────────────────── */
 
-/* ウインドウは透過。ツノの左右を抜いて吹き出しの形に見せる。
-   styles.css の :root と同じ詳細度なので、後から読まれるこちらが勝つ */
+/* The window is transparent. The areas left and right of the arrow are cut out to give it a speech-bubble shape.
+   Same specificity as :root in styles.css, so this one, loaded later, wins */
 :root {
   background-color: transparent;
-  /* トレイアイコンの中心。表示のたびに Rust から実測値が渡ってくる */
+  /* Center of the tray icon. Rust passes the measured value every time it is shown */
   --arrow-x: 50%;
   --arrow-height: 9px;
 }
@@ -20,7 +20,7 @@ body {
   background: transparent;
 }
 
-/* 位置が届くまで描かない (既定位置に出てから飛ぶのを避ける) */
+/* Do not draw until the position arrives (avoids appearing at the default position and then jumping) */
 #arrow {
   display: none;
   position: absolute;
@@ -49,8 +49,8 @@ body {
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 8%);
 }
 
-/* アイコンの上に出した時 (Windows でタスクバーが下端にある時)。ツノを下辺へ移して
-   下向きにする */
+/* When shown above the icon (on Windows with the taskbar at the bottom). Move the arrow to the bottom edge and
+   point it down */
 .popover-above #app {
   padding-top: 0;
   padding-bottom: var(--arrow-height);
@@ -63,9 +63,9 @@ body {
   border-top: var(--arrow-height) solid var(--terminal-background);
 }
 
-/* Windows ではツノを出さない。タスクバーの通知領域は macOS のメニューバーと違って
-   アイコンから吹き出す見た目にならず、ツノ用の余白が透明な隙間として残るだけになる。
-   ツノの辺 (上下どちらでも) の余白も消して、パネルをウインドウいっぱいに広げる */
+/* No arrow on Windows. Unlike the macOS menu bar, the taskbar notification area does not look like
+   something pops out of the icon, and the margin for the arrow would just remain as a transparent gap.
+   Also remove the margin on the arrow's edge (top or bottom) and stretch the panel to fill the window */
 .platform-windows #app,
 .platform-windows.popover-above #app {
   padding-top: 0;
@@ -76,7 +76,7 @@ body {
   display: none;
 }
 
-/* 信号機ボタンもタイトルも無いので、左端から詰める */
+/* There are no traffic-light buttons or title, so pack from the left edge */
 #tab-bar {
   padding-left: 8px;
 }

@@ -1,7 +1,7 @@
-// MouseGate (src/mouse-gate.ts) を、xterm 5.3 の CoreMouseService と同じ形 (prototype の
-// activeProtocol アクセサ、setter のたびに同期で onProtocolChange) の偽物で検査する。
-// xterm 自身のリスナーと同じく、events が 0 以外の通知を受けたら選択範囲を消す
-// (Terminal.ts → SelectionService.disable()) ところまで再現している。
+// Tests MouseGate (src/mouse-gate.ts) against a fake shaped like xterm 5.3's CoreMouseService (an
+// activeProtocol accessor on the prototype, with onProtocolChange fired synchronously on every set).
+// Like xterm's own listener, it reproduces clearing the selection when a notification with non-zero
+// events arrives (Terminal.ts → SelectionService.disable()).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { attachWheelGuard, MouseGate } from "../src/mouse-gate.ts";
@@ -9,9 +9,9 @@ import { attachWheelGuard, MouseGate } from "../src/mouse-gate.ts";
 class FakeService {
   private protocol = "NONE";
   private listeners: Array<(events: number) => void> = [];
-  /** xterm 側が今マウスイベントを pty へ送る状態か */
+  /** Whether xterm currently sends mouse events to the pty */
   bound = false;
-  /** 選択範囲が消された回数 (SelectionService.disable) */
+  /** How many times the selection was cleared (SelectionService.disable) */
   selectionCleared = 0;
   constructor() {
     this.onProtocolChange((events) => {
@@ -29,7 +29,7 @@ class FakeService {
     this.listeners.push(listener);
     return { dispose: () => { this.listeners = this.listeners.filter((l) => l !== listener); } };
   }
-  /** InputHandler / reset() と同じく、インスタンス経由で書く */
+  /** Writes through the instance, as InputHandler / reset() do */
   appSets(name: string): void { (this as { activeProtocol: string }).activeProtocol = name; }
 }
 
@@ -51,7 +51,7 @@ test("OFF keeps the protocol at NONE without ever binding or clearing the select
   const s = new FakeService();
   gate(s, false);
   s.appSets("DRAG");
-  s.appSets("DRAG"); // tmux のような送り直し
+  s.appSets("DRAG"); // a re-send, as tmux does
   assert.equal(s.activeProtocol, "NONE");
   assert.equal(s.bound, false);
   assert.equal(s.selectionCleared, 0);
@@ -77,7 +77,7 @@ test("requests made while OFF are remembered, including the app turning mouse of
   g.setEnabled(true);
   assert.equal(s.activeProtocol, "DRAG");
   g.setEnabled(false);
-  s.appSets("NONE"); // OFF の間にアプリが DECRST して終了した
+  s.appSets("NONE"); // the app sent DECRST and exited while it was OFF
   g.setEnabled(true);
   assert.equal(s.activeProtocol, "NONE");
   assert.equal(s.bound, false);
@@ -106,8 +106,9 @@ test("attach refuses services of an unexpected shape", () => {
 });
 
 // ── attachWheelGuard ─────────────────────────────────────────────────────────
-// DOM の伝播そのもの (親の capture が子のバブリングより先) はここでは再現しない。
-// 「どこに・どのオプションで付けるか」と「どのイベントを止めるか」を検査する。
+// DOM propagation itself (the parent's capture runs before the child's bubbling) is not reproduced
+// here. This checks "where and with which options the listeners are attached" and "which events
+// are stopped".
 
 type WheelListener = (ev: FakeWheel) => void;
 type Registration = { type: string; listener: WheelListener; capture: boolean; passive: boolean | undefined };
@@ -144,7 +145,7 @@ class FakeWheel {
   stopPropagation(): void { this.stopped = true; }
 }
 
-/** .terminal-container > .xterm > .xterm-screen と、コンテナ直下の別の要素 */
+/** .terminal-container > .xterm > .xterm-screen, plus another element directly under the container */
 function wheelSetup(options: { type?: string; scrollback?: number; enabled?: boolean } = {}) {
   const container = new FakeElement();
   const xterm = container.append(new FakeElement());
@@ -206,7 +207,7 @@ test("wheel guard follows the state and the buffer at the time of each event", (
   const { screen, state, wheel } = wheelSetup({ enabled: true, type: "normal" });
   assert.equal(wheel(screen).stopped, false);
   state.enabled = false;
-  state.type = "alternate"; // vim を開いた
+  state.type = "alternate"; // opened vim
   assert.equal(wheel(screen).stopped, true);
   state.enabled = true;
   assert.equal(wheel(screen).stopped, false);
