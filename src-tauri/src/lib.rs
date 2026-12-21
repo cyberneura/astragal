@@ -10,6 +10,8 @@ mod crash_log;
 mod mouse_integration;
 #[cfg(target_os = "macos")]
 mod objc_exception;
+#[cfg(target_os = "macos")]
+mod quit;
 mod remote_drop;
 mod settings;
 mod shell_integration;
@@ -794,7 +796,7 @@ const APP_MENU_ABOUT_ID: &str = "app_about";
 #[cfg(target_os = "macos")]
 const APP_MENU_SETTINGS_ID: &str = "app_settings";
 
-/// Tauri の既定のアプリメニュー (`Menu::default`) と同じ構成で、Hide と About を自前の項目に
+/// Tauri の既定のアプリメニュー (`Menu::default`) と同じ構成で、Hide と About と Quit を自前の項目に
 /// 差し替えたもの (macOS のみ)。
 ///
 /// 既定の Hide (`PredefinedMenuItem::hide`) は AppKit の `hide:` を直接呼ぶので、
@@ -830,7 +832,8 @@ fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
         .item(&hide)
         .item(&PredefinedMenuItem::hide_others(app, None)?)
         .separator()
-        .item(&PredefinedMenuItem::quit(app, None)?)
+        // ⌘Q asks first (quit.rs); this item quits without asking when clicked
+        .item(&quit::menu_item(app)?)
         .build()?;
     let file = SubmenuBuilder::new(app, "File")
         .item(&PredefinedMenuItem::close_window(app, None)?)
@@ -2040,6 +2043,12 @@ fn hide_on_blur<F: Fn() + Send + 'static>(win: &WebviewWindow, on_hide: F) {
         if *focused {
             focused_once.store(true, Ordering::Relaxed);
         } else if focused_once.swap(false, Ordering::Relaxed) {
+            // A sheet on this window (the ⌘Q question) takes the focus from it; hiding the
+            // window would take the sheet away with it
+            #[cfg(target_os = "macos")]
+            if quit::has_sheet(&target) == Some(true) {
+                return;
+            }
             if target.hide().is_ok() {
                 dock_follows(&target, false);
             }
@@ -2083,6 +2092,7 @@ pub fn run() {
     let builder = builder
         .menu(app_menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
+            quit::MENU_ID => app.exit(0),
             APP_MENU_HIDE_ID => hide_all_windows(app),
             mouse_integration::APP_MENU_ID => mouse_integration::toggle(app),
             APP_MENU_ABOUT_ID => {
@@ -2152,6 +2162,9 @@ pub fn run() {
             // バイナリが動くので実行時にも設定する。
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            // ⌘Q asks before quitting (quit.rs)
+            #[cfg(target_os = "macos")]
+            quit::watch_command_q(app.handle());
 
             match cli::parse(std::env::args()) {
                 Ok(parsed) => {
