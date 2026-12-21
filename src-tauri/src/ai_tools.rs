@@ -1,11 +1,13 @@
-//! Settings の Available AI Tools: CLI のツールが見つかるかを調べる。
+//! Settings' Available AI Tools: checks whether the CLI tools can be found.
 //!
-//! 探し方は実際に起動する時と揃える。タブ要約・コマンド提案・Ask AI (`tab_summary::run_cli`) は
-//! zsh / bash / ksh なら非対話のログインシェル (`-l -c`、`.zshrc` は読まない)、それ以外は補った
-//! PATH で探す。Agent chat (`agent_process::pipe_command`) は対話のログインシェル (`-lic`) で
-//! 起動するので、`.zshrc` で PATH に足したコマンドも見つかる。そこで先に前者で探し、
-//! 見つからなければ後者で探して「Agent chat だけが起動できる」を区別する。
-//! 見つかっても、ログイン済みで動くとは限らない (それは実際に使った時のエラーで分かる)。
+//! The lookup matches how they are actually started. Tab summary, command suggestion and Ask AI
+//! (`tab_summary::run_cli`) look them up through a non-interactive login shell (`-l -c`, which does
+//! not read `.zshrc`) for zsh / bash / ksh, and otherwise in an augmented PATH. Agent chat
+//! (`agent_process::pipe_command`) starts through an interactive login shell (`-lic`), so it also
+//! finds commands added to PATH in `.zshrc`. So the former is tried first, and the latter only if it
+//! finds nothing, to tell apart "only Agent chat can start it".
+//! Being found does not guarantee that it is logged in and works (that shows up as an error when it
+//! is actually used).
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -14,15 +16,15 @@ use std::time::Duration;
 use crate::config;
 use crate::tab_summary::login_shell_wrapper;
 
-/// ログインシェル 1 回を待つ上限。重い .zprofile でも Settings が固まり続けないように。
+/// Upper limit for waiting on one login shell, so Settings does not hang even with a heavy .zprofile.
 #[cfg_attr(not(unix), allow(dead_code))]
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
-/// `command -v` が何も見つけなかった時に fd 3 へ書く行。これが来ずに EOF になったら、
-/// 探す前にシェルが終わった (起動失敗、dotfiles の exit 等) ので「無い」とは言わない
+/// Line written to fd 3 when `command -v` found nothing. If EOF arrives without this line, the shell
+/// ended before looking (failed to start, `exit` in dotfiles, etc.), so it is not reported as missing
 #[cfg_attr(not(unix), allow(dead_code))]
 const NOT_FOUND_MARK: &str = "astragal: not found";
 
-/// Settings に入力されている CLI command (空なら既定の名前で探す)。
+/// CLI command entered in Settings (if empty, look up the default name).
 #[derive(Debug, Deserialize)]
 pub struct DetectRequest {
     pub claude_code: String,
@@ -33,12 +35,12 @@ pub struct DetectRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolState {
-    /// どの機能からも起動できる
+    /// Can be started from every feature
     Found,
-    /// 対話のログインシェルでだけ見つかった。Agent chat だけが起動できる
+    /// Found only in the interactive login shell. Only Agent chat can start it
     Interactive,
     Missing,
-    /// 調べ切れなかった (シェルが終わらない等)。グレーアウトの根拠にしない
+    /// Could not be determined (the shell did not finish, etc.). Not a reason to gray it out
     Unknown,
 }
 
@@ -55,7 +57,7 @@ pub struct DetectResult {
     pub fm: ToolStatus,
 }
 
-/// 3 つを並べて調べる (それぞれログインシェルを起動するので、順にやると待ち時間が積み上がる)。
+/// Checks the three in parallel (each starts a login shell, so doing them in order adds up the wait).
 pub fn detect(request: &DetectRequest, shell: &Path) -> DetectResult {
     std::thread::scope(|scope| {
         let claude = scope.spawn(|| find(&request.claude_code, "claude", shell));
@@ -99,7 +101,7 @@ fn find(command: &str, default: &str, shell: &Path) -> ToolStatus {
         Lookup::NotFound => {}
         other => return inconclusive(name, other),
     }
-    // Agent chat が起動するのは claude / codex だけ
+    // Agent chat only starts claude / codex
     if default == "fm" || !starts_interactive_shell(shell) {
         return not_installed(name);
     }
@@ -117,8 +119,9 @@ fn find(command: &str, default: &str, shell: &Path) -> ToolStatus {
     }
 }
 
-/// パスで書かれたコマンド。相対パスは起動する場所 (要約は一時ディレクトリ、Agent chat は
-/// 会話のディレクトリ) で解決されて、ここで調べたものと別のファイルになるので受け付けない
+/// Command given as a path. A relative path is resolved where it is started (a temporary directory for
+/// summaries, the conversation directory for Agent chat) and would be a different file from the one
+/// checked here, so it is not accepted
 fn find_path(command: &str) -> ToolStatus {
     let mut path = config::expand_tilde(command);
     if !path.is_absolute() {
@@ -127,7 +130,7 @@ fn find_path(command: &str) -> ToolStatus {
             format!("Use a full path: {command} would be looked up in a different directory each time."),
         );
     }
-    // Windows の起動 (CreateProcess) は拡張子の無いパスに .exe を補う
+    // Windows process creation (CreateProcess) adds .exe to a path without an extension
     if cfg!(windows) && path.extension().is_none() {
         path.set_extension("exe");
     }
@@ -158,7 +161,7 @@ fn inconclusive(name: &str, lookup: Lookup) -> ToolStatus {
     status(ToolState::Unknown, message)
 }
 
-/// Agent chat が対話のログインシェル越しに起動するシェルか (`agent_process::pipe_command`)。
+/// Whether Agent chat starts through this shell as an interactive login shell (`agent_process::pipe_command`).
 fn starts_interactive_shell(shell: &Path) -> bool {
     cfg!(unix)
         && matches!(
@@ -181,7 +184,7 @@ fn executable(path: &Path) -> bool {
     }
     #[cfg(not(unix))]
     {
-        // tab_summary の起動 (Command::new) が実行できるのは .exe だけ (.cmd のシムは不可)
+        // tab_summary's launch (Command::new) can only run .exe (not .cmd shims)
         path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
     }
 }
@@ -190,19 +193,21 @@ fn executable(path: &Path) -> bool {
 enum Lookup {
     Found(PathBuf),
     NotFound,
-    /// `command -v` がパスでないもの (alias・関数) を返した。`exec "$@"` での起動は alias を
-    /// 展開しないので、PATH に実物があっても分からない
+    /// `command -v` returned something that is not a path (an alias or function). Starting with
+    /// `exec "$@"` does not expand aliases, so whether the real command is in PATH is unknown
     NotPath,
-    /// シェルが探す前に終わった、または時間内に答えなかった
+    /// The shell ended before looking, or did not answer in time
     Failed,
 }
 
-/// `shell <flag>` で `command -v` を実行する。名前はシェルに解釈させず `"$1"` で渡す。
+/// Runs `command -v` with `shell <flag>`. The name is passed as `"$1"` without letting the shell
+/// interpret it.
 ///
-/// 結果だけを fd 3 に書かせ、シェルの標準出力・エラーは捨てる (.zprofile / .zshrc が何かを
-/// 出しても混ざらない)。fd 3 はシェルが起動した常駐プロセスにも引き継がれて EOF が
-/// 来ないことがあるので、読み取りは別スレッドにして期限で打ち切り、最後にプロセスグループ
-/// ごと終わらせる (常駐プロセスが fd 3 を閉じ、読み取りスレッドも終わる)。
+/// Only the result is written to fd 3, and the shell's stdout / stderr are discarded (so anything
+/// .zprofile / .zshrc prints does not get mixed in). fd 3 is also inherited by resident processes the
+/// shell starts, so EOF may never come; reading is done on a separate thread with a deadline, and
+/// finally the whole process group is terminated (the resident processes close fd 3, and the reader
+/// thread ends too).
 #[cfg(unix)]
 fn lookup_in_shell(shell: &Path, flag: &str, name: &str) -> Lookup {
     use std::io::{BufRead, BufReader};
@@ -242,7 +247,7 @@ fn lookup_in_shell(shell: &Path, flag: &str, name: &str) -> Lookup {
             }
         }
     });
-    // 最初の 1 行で決まる (書くのは `command -v` か、見つからなかった時の印だけ)
+    // Decided by the first line (only the `command -v` output or the not-found marker is written)
     let result = match receiver.recv_timeout(LOOKUP_TIMEOUT) {
         Ok(line) if line == NOT_FOUND_MARK => Lookup::NotFound,
         Ok(line) => {
@@ -257,17 +262,18 @@ fn lookup_in_shell(shell: &Path, flag: &str, name: &str) -> Lookup {
         }
         Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout) => Lookup::Failed,
     };
-    // SAFETY: kill(2) は引数の検査だけで、メモリには触らない。負の pid はプロセスグループ
+    // SAFETY: kill(2) only checks its arguments and does not touch memory. A negative pid is a process group
     unsafe {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
     }
-    // 子が別のグループへ移っていると上は届かないので、子にも直接送ってから回収する
+    // If the child moved to another group the above does not reach it, so also signal the child
+    // directly, then reap it
     let _ = child.kill();
     let _ = child.wait();
     result
 }
 
-/// Windows にログインシェルは無い (`login_shell_wrapper` / `starts_interactive_shell` が使わない)
+/// There is no login shell on Windows (`login_shell_wrapper` / `starts_interactive_shell` do not use one)
 #[cfg(not(unix))]
 fn lookup_in_shell(_shell: &Path, _flag: &str, _name: &str) -> Lookup {
     Lookup::Failed
@@ -299,8 +305,9 @@ mod tests {
         dir
     }
 
-    /// `-lc` と `-lic` で違う PATH を見せる偽のシェル。`-i` が付いた時だけ `interactive/` を PATH に足し、
-    /// 起動時に標準出力へ余計な行を出す (.zprofile の出力の代わり)
+    /// Fake shell that shows different PATHs for `-lc` and `-lic`. Adds `interactive/` to PATH only
+    /// when `-i` is given, and prints an extra line to stdout at startup (standing in for .zprofile
+    /// output)
     fn fake_shell(dir: &Path) -> PathBuf {
         let bin = |sub: &str, tool: &str| {
             let dir = dir.join(sub);

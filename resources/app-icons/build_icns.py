@@ -1,41 +1,41 @@
 #!/usr/bin/env python3
-"""PNG から `.icns` を組み立てる (標準ライブラリだけ)。
+"""Build an `.icns` from PNGs (standard library only).
 
     python3 resources/app-icons/build_icns.py <master.png> <out.icns>
     python3 resources/app-icons/build_icns.py <masters-dir> <out.icns>
 
-**なぜ自前で書くか**: macOS の `iconutil` / `sips` は macOS でしか動かず、
-Pillow も ImageMagick も入っていない環境がある。icns の不備は
-「1Password の権限ダイアログでアイコンがボケる」のような形で表に出るので
-(CYBERNEURA-DEV-686)、直す手段が特定の OS でしか使えないのは困る。
-縮小は 2 の冪の整数倍だけを扱うので、区画の平均がそのまま正しい答えになる
-(補間の仕方を選ぶ余地が無い)。色はアルファを乗せてから平均する — 理由は
-`downsample` のコメント。
+**Why write it ourselves**: macOS's `iconutil` / `sips` only run on macOS, and some
+environments have neither Pillow nor ImageMagick. Defects in an icns show up as things like
+"the icon is blurry in 1Password's permission dialog" (CYBERNEURA-DEV-686), so it is a problem
+if the only way to fix them works on one particular OS.
+Downscaling only handles integer power-of-two factors, so the average of each block is exactly
+the right answer (there is no choice of interpolation to make). Colours are averaged after
+premultiplying by alpha — the reason is in the comment in `downsample`.
 
-マスターは 512x512 の 8bit RGBA (色型 6)、非インターレースを想定する。
-それ以外は落とすのではなく、はっきり失敗させる — 黙って歪んだアイコンを
-出す方が困るため。
+The master is expected to be a 512x512 8-bit RGBA (colour type 6), non-interlaced PNG.
+Anything else fails clearly instead of being worked around — silently producing a distorted
+icon would be worse.
 
-入れるスロットは `iconutil` が `.iconset` から作るものと同じ:
+The slots written are the same ones `iconutil` makes from an `.iconset`:
 
     icp4 16   ic11 32(=16@2x)   icp5 32   ic12 64(=32@2x)
     ic07 128  ic13 256(=128@2x) ic08 256  ic14 512(=256@2x)  ic09 512
 
-**エントリは大きいサイズから順に並べる** (`iconutil` とは逆順)。1Password の SSH キー
-許可ダイアログはサイズを選ばず icns の先頭のエントリを表示サイズに拡縮して出すので、先頭が 16px だと拡大されてボケる。サイズを選んで引く
-macOS の通常の経路 (Finder / Dock / NSImage) は並び順に依存しないので、逆順にして
-失うものは無い。
+**Entries are ordered from the largest size down** (the reverse of `iconutil`). 1Password's SSH key
+approval dialog does not pick a size; it scales the first entry of the icns to the display size, so a
+16px first entry gets enlarged and blurry. macOS's usual paths (Finder / Dock / NSImage), which do pick
+a size, do not depend on the order, so nothing is lost by reversing it.
 
-**入れるのはマスター以下のサイズだけ。** 512 のマスターから 1024 を作っても
-拡大であって解像度ではないので、無い方が正直で、Finder も無ければ 512 を使う。
-逆にマスターが 1024 あれば `ic10` も入る (このリポジトリのマスターがそれ)。
+**Only sizes up to the master's are written.** A 1024 made from a 512 master is an enlargement,
+not resolution, so leaving it out is more honest, and Finder uses 512 when it is missing.
+Conversely, a 1024 master also gets `ic10` (this repository's master is one).
 
-**サイズごとに描き分けたマスターを渡せる。** 第 1 引数にディレクトリを渡すと、
-その中の `*<size>*.png` (例 `icon-16.png`) を各スロットへそのまま入れる。
-太さ 3% の線は 512 から 16 へ縮小すると 0.5px になって消えるので、小さい
-サイズだけ線を太く描いた絵を使いたいことがある (quickllm の
-`resources/app-icons/generate.py` がそれ。CYBERNEURA-DEV-823)。
-ちょうどのサイズが無いスロットは、それより大きい最小のマスターから縮小する。
+**Masters drawn separately for each size can be passed.** If the first argument is a directory,
+the `*<size>*.png` files in it (e.g. `icon-16.png`) go into the slots as they are.
+A line 3% thick becomes 0.5px and disappears when 512 is shrunk to 16, so sometimes you want
+artwork with thicker lines for the small sizes only (quickllm's
+`resources/app-icons/generate.py` does that. CYBERNEURA-DEV-823).
+A slot with no master of exactly its size is downscaled from the smallest larger master.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ from pathlib import Path
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
-# スロットとその一辺 (px)。`iconutil` の .iconset からの対応と同じ。
+# Slots and their side length (px). The same mapping as `iconutil` uses from an .iconset.
 SLOTS: list[tuple[bytes, int]] = [
     (b"icp4", 16),
     (b"ic11", 32),
@@ -63,7 +63,7 @@ SLOTS: list[tuple[bytes, int]] = [
 
 
 class Image:
-    """8bit RGBA の画素。`rows[y]` が 1 行分の bytes (幅 * 4)。"""
+    """8-bit RGBA pixels. `rows[y]` is one row of bytes (width * 4)."""
 
     def __init__(self, width: int, height: int, rows: list[bytearray]):
         self.width = width
@@ -72,11 +72,11 @@ class Image:
 
 
 def _chunks(data: bytes):
-    """PNG のチャンクを順に返す。長さも CRC も検証する。
+    """Yield the PNG chunks in order. Verifies both the lengths and the CRCs.
 
-    壊れた入力は `struct.error` や `IndexError` ではなく `ValueError` で落とす
-    ——「黙って歪んだアイコンを出さない」がこのスクリプトの約束なので、
-    受け取れない入力はその場で名前を付けて断る。
+    Broken input fails with `ValueError`, not `struct.error` or `IndexError`
+    — "never silently produce a distorted icon" is this script's promise, so
+    input it cannot accept is refused on the spot with a name for the problem.
     """
     if not data.startswith(PNG_SIGNATURE):
         raise ValueError("not a PNG")
@@ -98,7 +98,7 @@ def _chunks(data: bytes):
 
 
 def _unfilter(raw: bytes, width: int, height: int) -> list[bytearray]:
-    """PNG の行フィルタを戻す (仕様どおり 5 種類とも)。"""
+    """Undo the PNG row filters (all 5 types, per the spec)."""
     stride = width * 4
     rows: list[bytearray] = []
     previous = bytearray(stride)
@@ -161,7 +161,7 @@ def read_png(path: Path) -> Image:
 
 
 def downsample(image: Image, size: int) -> Image:
-    """整数倍で縮小する。倍率が整数でなければ失敗させる。"""
+    """Downscale by an integer factor. Fails if the factor is not an integer."""
     if image.width != image.height:
         raise ValueError("expected a square master")
     if size == image.width:
@@ -176,10 +176,10 @@ def downsample(image: Image, size: int) -> Image:
         sources = image.rows[y * factor : (y + 1) * factor]
         for x in range(size):
             start = x * factor * 4
-            # **色はアルファを乗せてから平均する。** 素の RGB を平均すると、
-            # 透明な画素に残っている色 (書き出し側が 0 を入れていることが多い)
-            # が縁に混ざり、合成した時に黒い輪郭が出る。最後に割り戻して
-            # 元の (非乗算の) 形へ戻す。
+            # **Colours are averaged after premultiplying by alpha.** Averaging raw RGB
+            # mixes the colour left in transparent pixels (writers often put 0 there)
+            # into the edges, and a dark outline appears when composited. At the end it is
+            # divided back into the original (non-premultiplied) form.
             red = green = blue = alpha = 0
             for source in sources:
                 for step in range(factor):
@@ -191,10 +191,10 @@ def downsample(image: Image, size: int) -> Image:
                     alpha += a
             out = x * 4
             if alpha == 0:
-                # 完全に透明な区画。色は意味を持たないので 0 で埋める。
+                # A fully transparent block. The colour is meaningless, so fill it with 0.
                 line[out : out + 4] = b"\x00\x00\x00\x00"
                 continue
-            # 丸めは四捨五入 (切り捨てると縮小のたびに暗くなる)。
+            # Round to nearest (truncating would darken the image with every downscale).
             line[out] = (red + alpha // 2) // alpha
             line[out + 1] = (green + alpha // 2) // alpha
             line[out + 2] = (blue + alpha // 2) // alpha
@@ -206,7 +206,7 @@ def downsample(image: Image, size: int) -> Image:
 def write_png(image: Image) -> bytes:
     raw = bytearray()
     for row in image.rows:
-        raw.append(0)  # フィルタなし。ここは大きさより読みやすさを取る
+        raw.append(0)  # No filter. Here readability wins over size
         raw += row
     def chunk(kind: bytes, payload: bytes) -> bytes:
         return (
@@ -225,23 +225,23 @@ def write_png(image: Image) -> bytes:
 
 
 def build_icns(masters: dict[int, Image]) -> bytes:
-    """`{一辺: 画像}` から icns を組み立てる。
+    """Build an icns from `{side: image}`.
 
-    スロットにちょうどのマスターがあればそれを使い、無ければそれより大きい
-    最小のマスターから縮小する。
+    A slot uses the master of exactly its size if there is one, and otherwise is
+    downscaled from the smallest larger master.
     """
     if not masters:
         raise ValueError("no masters given")
     largest = max(masters)
-    # マスターより大きいスロットは飛ばす。埋めれば「あることになる」が、中身は
-    # 引き伸ばした絵でしかなく、macOS が自前で拡大するのと変わらない
-    # (かえって「1024 がある」と読める分たちが悪い)。
+    # Skip slots larger than the master. Filling them would make the size "exist", but the
+    # content would only be stretched artwork, no different from macOS enlarging it itself
+    # (and worse, since it reads as "there is a 1024").
     usable = [(slot, size) for slot, size in SLOTS if size <= largest]
     if not usable:
         raise ValueError(f"masters are smaller than the smallest slot ({SLOTS[0][1]}px)")
     rendered: dict[int, bytes] = {}
     entries = bytearray()
-    # 大きい順に書く (先頭の 1 枚だけを読む実装向け。モジュールの docstring 参照)
+    # Write largest first (for implementations that read only the first entry. See the module docstring)
     for slot, size in sorted(usable, key=lambda entry: entry[1], reverse=True):
         if size not in rendered:
             if size in masters:
@@ -256,11 +256,11 @@ def build_icns(masters: dict[int, Image]) -> bytes:
 
 
 def read_masters(source: Path) -> dict[int, Image]:
-    """PNG 1 枚、またはサイズ別 PNG の入ったディレクトリを読む。
+    """Read a single PNG, or a directory of per-size PNGs.
 
-    正方形の確認はここで行う。ちょうどのサイズのマスターは `downsample` を
-    通らずにそのままスロットへ入るので、あちらの検査に任せると
-    16x8 のような画像が黙って icns に入ってしまう。
+    The square check is done here. A master of exactly a slot's size goes into the
+    slot without passing through `downsample`, so leaving the check to it would let
+    an image such as 16x8 silently into the icns.
     """
     def load(path: Path) -> Image:
         image = read_png(path)
@@ -293,9 +293,9 @@ def main(argv: list[str]) -> int:
     Path(argv[2]).write_bytes(build_icns(masters))
     largest = max(masters)
     written = sorted({size for _, size in SLOTS if size <= largest})
-    # どのサイズをそのまま使い、どれを縮小で作ったかを出す。
-    # 「サイズ別に描いたつもりがファイル名を間違えていて縮小されていた」を
-    # 気付けるようにするため。
+    # Report which sizes were used as is and which were made by downscaling,
+    # so that "I drew a per-size image but the file name was wrong and it got
+    # downscaled" gets noticed.
     detail = ", ".join(
         f"{size}{'' if size in masters else '*'}" for size in written
     )

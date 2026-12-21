@@ -1,14 +1,16 @@
-//! Settings ウインドウ (CYBERNEURA-DEV-1297) が使う設定ファイルの読み書き。
+//! Reading and writing the config file for the Settings window (CYBERNEURA-DEV-1297).
 //!
-//! 方針 (Flashcap の Preferences と同じ):
-//! - GUI が読み書きするのはローカルの設定ファイルだけ。`config_override_command` が出す値
-//!   (1Password 等から引いた秘密) はマージ前のローカルの値と混ぜず、ファイルへ書き戻さない。
-//!   上書きされているキーは保存時に「ファイルにあった値」をそのまま残す
-//! - 読めないファイル (YAML の誤り・未知のキー) は書き換えない。テキスト編集で直してもらう
-//! - 書き込みは直列化し、同じディレクトリの一時ファイルから rename で置き換える。
-//!   symlink はリンク先を書き換える (dotfiles 管理のリンクを実ファイルで潰さない)
-//! - 構造から書き直すのでコメントは消える。初回の上書き前に `<name>.bak` を残す
-//! - API キーの値は webview に渡さない。「設定されているか」だけを返す
+//! Policy (the same as Flashcap's Preferences):
+//! - The GUI reads and writes only the local config file. Values from `config_override_command`
+//!   (secrets pulled from 1Password etc.) are not mixed with the local values before the merge and are
+//!   never written back to the file. Overridden keys keep "the value that was in the file" on save
+//! - A file that cannot be read (a YAML error, an unknown key) is not rewritten. The user fixes it with
+//!   Edit as Text
+//! - Writes are serialized and replace the file by renaming a temporary file in the same directory.
+//!   A symlink has its target rewritten (a link managed by dotfiles is not clobbered by a real file)
+//! - The file is rewritten from the structure, so comments are lost. `<name>.bak` is kept before the
+//!   first overwrite
+//! - API key values are never passed to the webview. Only "whether one is set" is returned
 
 use crate::config::{self, Config, CONFIG_OVERRIDE_COMMAND_KEY, MAX_PANE_BREAKPOINTS};
 use serde::{Deserialize, Serialize};
@@ -17,25 +19,27 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Mutex;
 
-/// 書き込みを直列化する (保存ボタンの連打やテキスト保存との競合で中途半端な内容を書かない)。
+/// Serializes writes (so that repeated Save clicks or a race with a text save never write a
+/// half-finished file).
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// 秘密として扱うキー。値は webview に渡さず、保存時は明示的な変更が無ければファイルの値を残す
+/// Keys treated as secrets. Their values are never passed to the webview, and on save the file's value
+/// is kept unless it was explicitly changed
 const ANTHROPIC_API_KEY: &str = "ai_tools.anthropic.api_key";
 const OPENAI_API_KEY: &str = "ai_tools.openai.api_key";
-/// GUI で保存したファイルの先頭に付ける行。コメント検出 (`has_hand_written_comments`) では
-/// テンプレートの行と同じく「手書きではない」とみなす
+/// Lines put at the top of a file saved from the GUI. Comment detection (`has_hand_written_comments`)
+/// treats them, like the template's lines, as "not hand-written"
 const SAVED_HEADER: &str = "# Astragal config file (saved from Settings…).\n\
 # Every option is described in https://github.com/cyberneura/astragal#configuration\n";
 
-/// コンテキストに含めるターン数の上限 (README の agent_chat の説明と同じ)
+/// Maximum number of turns included in the context (the same as the agent_chat section of the README)
 const MAX_CONTEXT_TURNS: usize = 20;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SecretState {
-    /// ローカルの設定ファイルに値が書かれているか
+    /// Whether the local config file has a value
     pub in_file: bool,
-    /// config_override_command が値を出しているか
+    /// Whether config_override_command outputs a value
     pub overridden: bool,
 }
 
@@ -45,28 +49,28 @@ pub struct WindowDefaults {
     pub small: config::ResolvedWindow,
 }
 
-/// Settings ウインドウを開いた時に渡す内容。
+/// What is passed when the Settings window opens.
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsSnapshot {
     pub path: String,
-    /// ファイルを読めない理由。Some の時は GUI で編集させない (テキスト編集へ誘導する)
+    /// Why the file cannot be read. When Some, the GUI does not allow editing (it points to Edit as Text)
     pub error: Option<String>,
-    /// ローカルの設定ファイルの値 (override 前)。API キーは空にしてある
+    /// The values of the local config file (before the override). API keys are emptied
     pub config: Option<Config>,
     pub defaults: Config,
     pub window_defaults: WindowDefaults,
     pub override_command: String,
-    /// config_override_command が上書きしているキー (起動時に読んだ結果)
+    /// Keys overridden by config_override_command (as read at startup)
     pub overridden: Vec<String>,
     pub anthropic_api_key: SecretState,
     pub openai_api_key: SecretState,
-    /// 手で書いたコメントがあるか。保存前に一度確認する
+    /// Whether there are hand-written comments. The user is asked once before saving
     pub has_comments: bool,
     pub min_interval_seconds: u64,
     pub max_context_turns: usize,
 }
 
-/// API キーの欄の変更。`Keep` はファイルにある値をそのまま残す。
+/// A change to an API key field. `Keep` leaves the value in the file as it is.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(tag = "action", content = "value", rename_all = "lowercase")]
 pub enum SecretChange {
@@ -91,16 +95,16 @@ pub struct FieldError {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SaveOutcome {
-    /// 今回の保存で初めて作ったバックアップのパス
+    /// Path of the backup created for the first time by this save
     pub backup: Option<String>,
-    /// 再起動しないと反映されない変更が (今回より前の保存の分も含めて) ファイルにあるか。
-    /// 呼び出し側 (lib.rs) が動いている設定と比べて埋める
+    /// Whether the file has changes that take effect only after a restart (including those from earlier
+    /// saves). Filled in by the caller (lib.rs) by comparing with the running config
     pub restart_needed: bool,
-    /// 書いた内容を起動時と同じ読み方 (override は除く) で読んだもの。再起動せずに反映する
-    /// 設定を取り出すために使う。API キーを含むので webview には送らない
+    /// The written contents, read the same way as at startup (without the override). Used to pick out
+    /// the settings applied without a restart. Contains API keys, so it is not sent to the webview
     #[serde(skip)]
     pub config: Config,
-    /// 書いた内容の config_override_command
+    /// The config_override_command of the written contents
     #[serde(skip)]
     pub override_command: Option<String>,
 }
@@ -108,9 +112,9 @@ pub struct SaveOutcome {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SaveError {
-    /// 入力の誤り。どの欄かを返して、その場に出してもらう
+    /// Invalid input. Says which field, so that the error is shown right there
     Invalid { errors: Vec<FieldError> },
-    /// ファイルの読み書きの失敗
+    /// Reading or writing the file failed
     Failed { message: String },
 }
 
@@ -120,7 +124,7 @@ impl From<String> for SaveError {
     }
 }
 
-// ── 読み込み ─────────────────────────────────────────────────────────────────
+// ── Loading ──────────────────────────────────────────────────────────────────
 
 pub fn snapshot(path: &Path, overridden: &[String]) -> SettingsSnapshot {
     let defaults = Config::default();
@@ -171,13 +175,13 @@ pub fn snapshot(path: &Path, overridden: &[String]) -> SettingsSnapshot {
     }
 }
 
-/// webview に渡さない値を消す。
+/// Clears the values that are not passed to the webview.
 fn clear_secrets(config: &mut Config) {
     config.ai_tools.anthropic.api_key.clear();
     config.ai_tools.openai.api_key.clear();
 }
 
-/// ローカルの設定ファイルを読む (override は実行しない)。無いファイルは空として扱う。
+/// Reads the local config file (without running the override). A missing file is treated as empty.
 fn read_local(path: &Path) -> Result<(String, Mapping, Config), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -190,10 +194,10 @@ fn read_local(path: &Path) -> Result<(String, Mapping, Config), String> {
     Ok((text, doc, local))
 }
 
-/// テンプレートと GUI の見出し以外のコメントがあるか。
+/// Whether there are comments other than the template's and the GUI's header.
 ///
-/// 行頭のコメントに加えて、値の後ろの ` #` も数える (引用符の中の `#` を誤検出しうるが、
-/// 確認ダイアログが 1 回余計に出るだけなので安全側)。
+/// Counts ` #` after a value as well as comments at the start of a line (a `#` inside quotes can be a
+/// false positive, but that only shows the confirmation dialog once more, so it errs on the safe side).
 fn has_hand_written_comments(text: &str) -> bool {
     let known: std::collections::HashSet<&str> = config::CONFIG_TEMPLATE
         .lines()
@@ -208,10 +212,10 @@ fn has_hand_written_comments(text: &str) -> bool {
     })
 }
 
-// ── 検査 ─────────────────────────────────────────────────────────────────────
+// ── Validation ───────────────────────────────────────────────────────────────
 
-/// 保存できない値を欄ごとに返す。起動時の `sanitize` は黙って既定値に戻すが、
-/// GUI では保存せずにその場で直してもらう。
+/// Returns the values that cannot be saved, per field. `sanitize` at startup silently resets them to
+/// the defaults, but the GUI does not save and has the user fix them on the spot.
 pub fn validate(config: &Config, override_command: &str) -> Vec<FieldError> {
     let mut errors = Vec::new();
     let mut push = |path: &str, message: String| {
@@ -316,36 +320,38 @@ pub fn validate(config: &Config, override_command: &str) -> Vec<FieldError> {
     errors
 }
 
-// ── 書き込み ─────────────────────────────────────────────────────────────────
+// ── Writing ──────────────────────────────────────────────────────────────────
 
-/// `path` そのもの・親・子のどれかが override されているか (フロントの `isOverridden` と同じ判定)。
+/// Whether `path` itself, a parent or a child is overridden (the same check as the frontend's
+/// `isOverridden`).
 fn is_overridden(path: &str, overridden: &[String]) -> bool {
     overridden.iter().any(|key| {
         key == path || key.starts_with(&format!("{path}.")) || path.starts_with(&format!("{key}."))
     })
 }
 
-/// GUI の内容でファイルを書き直す。
+/// Rewrites the file with the contents of the GUI.
 pub fn save(
     path: &Path,
     request: &SaveRequest,
     overridden: &[String],
 ) -> Result<SaveOutcome, SaveError> {
     let mut errors = validate(&request.config, &request.override_command);
-    // override されているキーはファイルの値を残すだけなので検査しない。ファイルの値が不正でも
-    // 起動時は override の値で動いており、GUI では読み取り専用で直せないため
+    // Overridden keys only keep the file's value, so they are not validated. Even if the file's value is
+    // invalid, the app runs on the overridden value, and the GUI shows it read-only so it cannot be fixed
     errors.retain(|error| !is_overridden(&error.path, overridden));
     if !errors.is_empty() {
         return Err(SaveError::Invalid { errors });
     }
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let target = write_target(path)?;
-    // 読めないファイルは書き換えない (直すのは利用者で、GUI が中身を推測で捨てない)
+    // A file that cannot be read is not rewritten (the user fixes it; the GUI does not guess and discard
+    // its contents)
     let (_, old_doc, _) = read_local(&target).map_err(|e| {
         format!("{e}\nAstragal does not overwrite a file it cannot read. Fix it with Edit as Text.")
     })?;
     let doc = build_document(request, &old_doc, overridden)?;
-    // 書く前に、起動時と同じ読み方で読めることを確かめる
+    // Before writing, make sure it can be read the same way as at startup
     let config = config::parse_config(doc.clone(), &target)?;
     let override_command = config::override_command(&doc)?;
     let yaml = serde_yaml::to_string(&Value::Mapping(doc))
@@ -364,7 +370,8 @@ pub fn save(
     })
 }
 
-/// テキスト編集の内容で書き直す。起動時と同じ読み方 (override は除く) で読めないものは書かない。
+/// Rewrites the file with the contents of Edit as Text. Contents that cannot be read the same way as
+/// at startup (without the override) are not written.
 pub fn save_text(path: &Path, text: &str) -> Result<SaveOutcome, SaveError> {
     let source = path.display().to_string();
     let doc = config::parse_mapping(text, &source)?;
@@ -381,26 +388,28 @@ pub fn save_text(path: &Path, text: &str) -> Result<SaveOutcome, SaveError> {
     })
 }
 
-/// 起動時にファイルに書かれていた config_override_command。読めなければ None
+/// The config_override_command that was in the file at startup. None if it cannot be read
 pub fn file_override_command(path: &Path) -> Option<String> {
     read_local(path)
         .ok()
         .and_then(|(_, doc, _)| config::override_command(&doc).ok().flatten())
 }
 
-/// 再起動しないと反映されない設定が、保存した内容と動いている設定で違うか。`saved` は
-/// `running` と同じく sanitize してから比べる (起動時に直される値で毎回「再起動が要る」と出ないように)。
+/// Whether settings that take effect only after a restart differ between the saved contents and the
+/// running config. `saved` is sanitized before comparing, like `running` (so that values fixed at
+/// startup do not say "restart needed" every time).
 ///
-/// フォント・テーマ・ペイン (live_display で反映する) と、config_override_command が上書きして
-/// いるキー (ファイルの値は使われない) は比べない。ドットを含むキー (環境変数名や
-/// テーマの色名) があるので、パスも override のキーもドットで繋がず、階層ごとの名前で比べる。
+/// The font, theme and panes (applied by live_display) and keys overridden by config_override_command
+/// (the file's values are not used) are not compared. Some keys contain dots (environment variable
+/// names and theme color names), so neither the paths nor the override keys are joined with dots:
+/// they are compared as per-level names.
 pub fn needs_restart(saved: &Config, running: &Config, overridden: &[Vec<String>]) -> bool {
     let saved = sanitized(saved);
     let (Ok(saved), Ok(running)) = (to_mapping(&saved), to_mapping(running)) else {
         return true;
     };
     fn differs(a: Option<&Value>, b: Option<&Value>, path: &mut Vec<String>, overridden: &[Vec<String>]) -> bool {
-        // 上書きされたキーそのものか、その下のキーは比べない (先祖の mapping は辿り続ける)
+        // An overridden key or a key below it is not compared (ancestor mappings are still walked)
         if overridden.iter().any(|key| path.starts_with(key)) {
             return false;
         }
@@ -423,14 +432,16 @@ pub fn needs_restart(saved: &Config, running: &Config, overridden: &[Vec<String>
     })
 }
 
-/// 保存した内容から、再起動せずに反映する設定を作る。`saved` は起動時と同じく sanitize してから
-/// 使う (テキスト保存は欄ごとの検査を通らないので、使えない値を再起動した時と同じ値に直す)。
+/// Builds the settings applied without a restart from the saved contents. `saved` is sanitized first,
+/// as at startup (a text save skips the per-field validation, so unusable values are fixed to what a
+/// restart would give).
 ///
-/// config_override_command が上書きしているキーは、ファイルの値ではなく今効いている値
-/// (`current`) を残す。override の結果は起動時のもので、保存のたびに実行し直さない
-/// (1Password の承認待ちで保存が止まるため)。
+/// Keys overridden by config_override_command keep the value in effect now (`current`), not the
+/// file's. The override result is from startup and is not rerun on every save (saving would stall
+/// waiting for 1Password approval).
 pub fn live_display(saved: &Config, current: &config::DisplayConfig, overridden: &[Vec<String>]) -> config::DisplayConfig {
-    // 上書きされたキーそのものか、その先祖 (階層ごとの名前で比べる。テーマの色名にはドットを含められる)
+    // An overridden key itself or its ancestor (compared as per-level names; theme color names can
+    // contain dots)
     let keep = |path: &[&str]| {
         overridden
             .iter()
@@ -463,14 +474,14 @@ pub fn live_display(saved: &Config, current: &config::DisplayConfig, overridden:
     display
 }
 
-/// 起動時と同じ直し方をした設定 (警告は捨てる)
+/// The config fixed the same way as at startup (warnings are discarded)
 fn sanitized(config: &Config) -> Config {
     let mut fixed = config.clone();
     fixed.sanitize();
     fixed
 }
 
-/// テキスト編集に出すファイルの中身。無ければ空。
+/// The file's contents shown in Edit as Text. Empty if there is no file.
 pub fn read_text(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),
@@ -479,16 +490,17 @@ pub fn read_text(path: &Path) -> Result<String, String> {
     }
 }
 
-/// 保存する YAML の木を作る。既定値と同じ値は書かない (「書いたキーだけが既定値を上書きする」
-/// というファイルの約束を保つ)。上書きされているキーと、変更の無い API キーはファイルの値を残す。
+/// Builds the YAML tree to save. Values equal to the defaults are not written (keeping the file's
+/// promise that "only the keys written override the defaults"). Overridden keys and unchanged API keys
+/// keep the file's values.
 fn build_document(
     request: &SaveRequest,
     old_doc: &Mapping,
     overridden: &[String],
 ) -> Result<Mapping, String> {
     let mut config = request.config.clone();
-    // null は「ホットキーを使わない」の意味だが、既定値と比べて落とす処理で消えると
-    // 既定のホットキーが戻ってしまう。空文字 (同じく無効) で書く
+    // null means "no hotkey", but if pruning against the defaults removed it, the default hotkey would
+    // come back. Write an empty string instead (which also means none)
     for hotkey in [&mut config.hotkeys.window, &mut config.hotkeys.small_window] {
         if hotkey.is_none() {
             *hotkey = Some(String::new());
@@ -512,8 +524,8 @@ fn build_document(
             SecretChange::Set(_) | SecretChange::Clear => remove_path(&mut doc, key),
         }
     }
-    // override されているキーは GUI の値ではなくファイルにあった値を残す。GUI は読み取り専用に
-    // しているが、マージ後の値が紛れ込んでもローカルへ書き戻さないためにここでも揃える
+    // Overridden keys keep the value that was in the file, not the GUI's. The GUI shows them read-only,
+    // but this also makes sure a merged value that slipped in is never written back to the local file
     for key in overridden {
         copy_path(&mut doc, old_doc, key);
     }
@@ -536,7 +548,7 @@ fn to_mapping(config: &Config) -> Result<Mapping, String> {
     }
 }
 
-/// 既定値と同じ値・null・空になった mapping を落とす。
+/// Drops values equal to the defaults, nulls and mappings that became empty.
 fn prune_defaults(doc: &mut Mapping, defaults: &Mapping) {
     let keys: Vec<Value> = doc.keys().cloned().collect();
     for key in keys {
@@ -593,7 +605,7 @@ fn set_path(doc: &mut Mapping, path: &str, value: Value) {
     map.insert(last.clone(), value);
 }
 
-/// キーを消し、空になった親の mapping も消す。
+/// Removes the key, and also parent mappings that became empty.
 fn remove_path(doc: &mut Mapping, path: &str) {
     fn walk(map: &mut Mapping, parts: &[Value]) {
         let Some((first, rest)) = parts.split_first() else {
@@ -617,7 +629,7 @@ fn remove_path(doc: &mut Mapping, path: &str) {
     walk(doc, &split_path(path));
 }
 
-/// `from` にある値を `to` へ写す。`from` に無ければ `to` からも消す。
+/// Copies the value in `from` to `to`. If `from` has none, removes it from `to` too.
 fn copy_path(to: &mut Mapping, from: &Mapping, path: &str) {
     match get_path(from, path) {
         Some(value) => set_path(to, path, value.clone()),
@@ -625,7 +637,7 @@ fn copy_path(to: &mut Mapping, from: &Mapping, path: &str) {
     }
 }
 
-/// 書き込む実ファイル。symlink ならリンク先を書く。
+/// The real file to write. For a symlink, its target is written.
 fn write_target(path: &Path) -> Result<PathBuf, String> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path).map_err(|e| {
@@ -647,7 +659,7 @@ fn backup_path(target: &Path) -> PathBuf {
     target.with_file_name(name)
 }
 
-/// 初回だけバックアップを残してから、一時ファイル + rename で置き換える。
+/// Keeps a backup the first time only, then replaces the file with a temporary file + rename.
 fn write_with_backup(target: &Path, text: &str) -> Result<Option<String>, String> {
     let dir = target
         .parent()
@@ -658,7 +670,7 @@ fn write_with_backup(target: &Path, text: &str) -> Result<Option<String>, String
     let mut backup = None;
     if target.exists() {
         let bak = backup_path(target);
-        // symlink_metadata で見る (壊れた symlink を「無い」とみなしてリンク先へ書かない)
+        // Checked with symlink_metadata (so a broken symlink is not taken as "missing" and written through)
         if std::fs::symlink_metadata(&bak).is_err() {
             std::fs::copy(target, &bak).map_err(|e| {
                 format!(
@@ -680,8 +692,8 @@ fn write_with_backup(target: &Path, text: &str) -> Result<Option<String>, String
         .map(|d| d.subsec_nanos())
         .unwrap_or_default();
     let tmp = dir.join(format!(".{file_name}.{}-{nanos}.tmp", std::process::id()));
-    // create_new: 既にあるファイルや symlink を開かない (置かれたリンク経由で別のファイルを壊さない)。
-    // API キーを書くこともあるので、作る時点で所有者だけが読める権限にする
+    // create_new: never open an existing file or symlink (so a planted link cannot break another file).
+    // API keys may be written, so the file is readable only by the owner from the moment it is created
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -691,7 +703,7 @@ fn write_with_backup(target: &Path, text: &str) -> Result<Option<String>, String
         .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
     let result = (|| -> std::io::Result<()> {
         use std::io::Write;
-        // 既存のファイルがあればその権限を引き継ぐ (無ければ 0600 のまま)
+        // Take over the permissions of the existing file if there is one (otherwise stay 0600)
         if let Ok(meta) = std::fs::metadata(target) {
             file.set_permissions(meta.permissions())?;
         }
@@ -707,12 +719,12 @@ fn write_with_backup(target: &Path, text: &str) -> Result<Option<String>, String
     Ok(backup)
 }
 
-// ── config_override_command のテスト実行 ─────────────────────────────────────
+// ── Test run of config_override_command ──────────────────────────────────────
 
-/// override のコマンドを実行し、上書きするキーの数だけを返す (値は返さない)。
+/// Runs the override command and returns only the number of keys it overrides (never the values).
 ///
-/// マージ後に使えない値が混ざっていれば失敗にするが、serde のメッセージは値を含みうる
-/// (`invalid type: string "sk-…"`) のでキーの名前だけを返す。
+/// It fails if the merged result contains an unusable value, but serde's message can contain the value
+/// (`invalid type: string "sk-…"`), so only the key names are returned.
 pub fn test_override(path: &Path, command: &str) -> Result<usize, String> {
     let command = command.trim();
     if command.is_empty() {
@@ -736,11 +748,12 @@ pub fn test_override(path: &Path, command: &str) -> Result<usize, String> {
     Ok(keys.len())
 }
 
-/// override の失敗を、値を含まない固定の文言にする。
+/// Turns an override failure into fixed wording that contains no values.
 ///
-/// `fetch_override` のエラーはコマンド全文 (`echo` で YAML を出すコマンドなら値そのもの) と
-/// 子プロセスの stderr (取得した YAML をログに出すヘルパーもありうる) を含むので、webview には
-/// 渡さず、どの段階で失敗したかと終了コードだけを返す。詳しくはターミナルで実行してもらう。
+/// The error from `fetch_override` contains the whole command (the values themselves, for a command
+/// that prints YAML with `echo`) and the child's stderr (a helper may log the YAML it fetched), so it is
+/// not passed to the webview: only the stage that failed and the exit code are returned. For details,
+/// the user runs it in a terminal.
 fn override_failure(error: &str) -> String {
     let reason = if error.contains("unbalanced quotes") {
         "Could not split the command line (unbalanced quotes?).".to_string()
@@ -859,7 +872,7 @@ mod tests {
         let path = temp_dir("override").join("config.yaml");
         std::fs::write(&path, "font:\n  size: 13.5\n").unwrap();
         let mut config = Config::default();
-        // マージ後の値 (override が出した値) が送られてきたとする
+        // Suppose the merged value (the value the override output) was sent
         config.font.size = 30.0;
         config.font.family = "Menlo".into();
         let overridden = vec!["font.size".to_string(), "theme.background".to_string()];

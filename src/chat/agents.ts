@@ -1,4 +1,4 @@
-// チャットのエンジン (vendor/beckwell-ai-chat) から、Astragal が使うエージェントのプロトコルを選ぶ
+// Picks, from the chat engine (vendor/beckwell-ai-chat), the agent protocols Astragal uses
 import { createClaudeProtocol } from "../../vendor/beckwell-ai-chat/src/claude.ts";
 import { createCodexProtocol } from "../../vendor/beckwell-ai-chat/src/codex.ts";
 import type { ChatHost, ChatProtocol, ProtocolOptions } from "../../vendor/beckwell-ai-chat/src/types.ts";

@@ -1,9 +1,10 @@
-//! 落ちた理由を後から読めるようにする。
+//! Makes the reason for a crash readable afterwards.
 //!
-//! クラッシュレポートには Rust の panic のメッセージが残らない (Finder から起動したアプリの stderr は捨てられ、
-//! Windows のリリース版は GUI サブシステムで stderr が無い。release は panic = "abort" で strip もしているので、
-//! レポートのスタックも関数名を読めない)。panic hook でメッセージ・場所・バックトレースを `panic.log` に書く。
-//! macOS では、AppKit がイベントの処理中に投げた例外を `objc_exception.rs` で受け止めて `exceptions.log` に書く。
+//! Crash reports do not keep Rust panic messages (the stderr of an app launched from Finder is discarded, and
+//! the Windows release build is a GUI subsystem app with no stderr. Release uses panic = "abort" and is stripped,
+//! so function names in the report's stack cannot be read either). A panic hook writes the message, location and
+//! backtrace to `panic.log`. On macOS, exceptions that AppKit throws while handling events are caught by
+//! `objc_exception.rs` and written to `exceptions.log`.
 
 use std::backtrace::Backtrace;
 use std::fs::OpenOptions;
@@ -11,7 +12,7 @@ use std::io::Write;
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
 
-// これより大きくなったら書き直す (繰り返し panic してもディスクを埋めない)
+// Rewrite the file once it grows beyond this (so repeated panics do not fill the disk)
 const LOG_LIMIT_BYTES: u64 = 1024 * 1024;
 
 #[cfg(target_os = "macos")]
@@ -24,13 +25,13 @@ fn log_dir() -> Option<PathBuf> {
     dirs::data_local_dir().map(|dir| dir.join("Astragal").join("logs"))
 }
 
-/// イベントループが回り始める前に main スレッドから呼ぶ
+/// Called from the main thread before the event loop starts
 pub fn install() {
     let dir = log_dir();
     if let Some(dir) = &dir {
         install_panic_hook(dir.join("panic.log"));
     }
-    // tao が NSApplication を作る前でもよい (差し替えるのはクラスのメソッド)
+    // This may run before tao creates NSApplication (what is replaced is the class's methods)
     #[cfg(target_os = "macos")]
     crate::objc_exception::guard_send_event(dir.map(|d| d.join("exceptions.log")).as_deref());
 }
@@ -77,7 +78,7 @@ fn append(path: &Path, entry: &str, limit: u64) -> std::io::Result<()> {
 
 #[cfg(unix)]
 fn timestamp() -> String {
-    // SAFETY: localtime_r と strftime には、ここで確保したバッファだけを渡す
+    // SAFETY: only buffers allocated here are passed to localtime_r and strftime
     unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
@@ -138,7 +139,8 @@ mod tests {
 
     const CHILD_ENV: &str = "ASTRAGAL_CRASH_LOG_CHILD";
 
-    // panic hook はプロセス全体に効くので、別のプロセスで動かす (panic_hook_writes_the_message_and_location から起動する)
+    // The panic hook applies to the whole process, so run it in a separate process (started from
+    // panic_hook_writes_the_message_and_location)
     #[test]
     #[ignore]
     fn panicking_child() {
@@ -166,7 +168,7 @@ mod tests {
         // Assert
         assert!(!status.success());
         let log = std::fs::read_to_string(&path).unwrap();
-        // Windows では panic の場所が `src\crash_log.rs` になる
+        // On Windows the panic location is `src\crash_log.rs`
         let log = log.replace('\\', "/");
         assert!(log.contains(&format!("Astragal {} (thread", env!("ASTRAGAL_VERSION"))), "{log}");
         assert!(log.contains("): boom 42\n  at src/crash_log.rs:"), "{log}");

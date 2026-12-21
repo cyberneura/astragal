@@ -54,7 +54,7 @@ interface TerminalTab {
   session: Session;
   element: HTMLDivElement;
   button: HTMLButtonElement;
-  /** タブ名。閉じるボタンと分けてあるので、名前だけを書き換えられる */
+  /** The tab name. Kept separate from the close button so only the name can be rewritten */
   label: HTMLSpanElement;
 }
 
@@ -63,14 +63,14 @@ interface TabCreationTarget {
   anchor: TerminalTab | undefined;
 }
 
-/** コマンドラインから届いたタブを開く要求 (lib.rs の LaunchInfo) */
+/** A request from the command line to open a tab (LaunchInfo in lib.rs) */
 interface LaunchInfo {
   id: number;
-  /** `-e` のコマンド。無ければシェルの名前でタブを名付ける */
+  /** The `-e` command. Without one, the tab is named after the shell */
   label: string | null;
 }
 
-/** タブ名に出すコマンドの最大文字数。全文はツールチップに出す */
+/** Maximum number of characters of the command shown in the tab name. The full text goes in the tooltip */
 const LAUNCH_LABEL_MAX = 24;
 
 export interface TabElements {
@@ -81,27 +81,27 @@ export interface TabElements {
 
 // ── State ────────────────────────────────────────────────────────────────────
 //
-// ウインドウごとに別の JS コンテキストで動くので、モジュール変数で持つ。
+// Each window runs in its own JS context, so this is kept in module variables.
 
 let groups: TerminalTab[][] = [];
 let activeGroup: TerminalTab[] | undefined;
-/** フォーカス中のペインのセッション。空のペインにフォーカスがある時は null */
+/** The session of the focused pane. null when an empty pane has focus */
 let activeTabId: number | null = null;
-/** タブ名の連番。閉じても戻さない (同じ名前のタブが 2 つ並ばないように) */
+/** Sequence number for tab names. Not rewound on close (so two tabs with the same name are never side by side) */
 let nextTabNumber = 1;
 /**
- * 最近使った順のタブ id。先頭がアクティブなタブで、Ctrl+Tab はこの順に辿る。
- * タブバーの表示順とは独立していて、タブの並べ替えでは動かない。
+ * Tab ids in most-recently-used order. The first is the active tab, and Ctrl+Tab follows this order.
+ * It is independent of the tab bar's display order and does not change when tabs are reordered.
  */
 let mruOrder: number[] = [];
-/** Ctrl を押している間だけ立つ、Ctrl+Tab の巡回状態 */
+/** Ctrl+Tab cycling state, set only while Ctrl is held */
 let cycle: { order: number[]; index: number } | null = null;
 let tabCreation = Promise.resolve();
 const queuedCreations = new Set<{ target: TabCreationTarget; launch?: LaunchInfo }>();
 let lastCreationTarget: TabCreationTarget | undefined;
 /**
- * タブにした (しかけた) 要求の id。起動時の pending_launches とイベントの両方で
- * 同じ要求が届くことがあるので、1 回だけ開く
+ * Ids of requests already turned (or being turned) into tabs. The same request can arrive both via
+ * pending_launches at startup and via the event, so it is opened only once
  */
 const handledLaunches = new Set<number>();
 let elements: TabElements;
@@ -109,13 +109,13 @@ let appConfig: AppConfig;
 
 // ── Panes ────────────────────────────────────────────────────────────────────
 //
-// 選んだグループのタブを、左上から行ごとに並べる。セッションの要素は #terminals の
-// 直下に置いたまま left / top / width / height で動かす。付け替えると xterm の
-// textarea からフォーカスが外れ、IME の変換中なら確定前の文字が失われるため。
+// Lay out the selected group's tabs row by row from the top left. Session elements stay directly under
+// #terminals and are moved with left / top / width / height. Reparenting would drop focus from xterm's
+// textarea, and an IME conversion in progress would lose its uncommitted text.
 
 let grid: Grid = { cols: 1, rows: 1 };
 let layout: Layout = { slots: new Map(), focused: slotAt(0, 0) };
-/** スロットごとの枠 (分割時の区切り線、空ペインの案内とクリック先) */
+/** A frame per slot (the dividers when split, the empty pane's hint and click target) */
 const panes = new Map<Slot, HTMLDivElement>();
 let startingTarget: TabCreationTarget | undefined;
 
@@ -142,7 +142,7 @@ function createTabButton(
   text.className = "tab-label";
   text.textContent = label;
   button.appendChild(text);
-  // ドラッグを取り消した時や背面のタブを閉じた時も、入力先の端末にフォーカスを残す。
+  // Keep focus on the input terminal also when a drag is cancelled or a background tab is closed.
   button.addEventListener("mousedown", (e) => {
     if (e.button === 0) e.preventDefault();
   });
@@ -160,10 +160,10 @@ function createTabButton(
   return { button, label: text };
 }
 
-/** タブを要求された順に起動して、同じグループの空きへ順に入れる */
+/** Start tabs in the order requested, filling the free slots of the same group in turn */
 export function createTab(launch?: LaunchInfo): Promise<void> {
-  // 待ち行列に入る時点のグループを覚える。同じグループで続けて開く時は、
-  // 満杯になって新しいグループへ移った後も、そこへ入れられるように起動先を共有する。
+  // Remember the group at the time of queuing. When opening several in a row in the same group,
+  // the launch target is shared so they can still go there after it fills up and moves on to a new group.
   const target = lastCreationTarget && creationGroup(lastCreationTarget) === activeGroup
     ? lastCreationTarget
     : { group: activeGroup, anchor: activeTab() ?? activeGroup?.[0] };
@@ -212,16 +212,16 @@ async function openTab(target: TabCreationTarget, launch?: LaunchInfo): Promise<
     return;
   }
   startingTarget = undefined;
-  // 起動を待っている間に Settings の保存でフォント・テーマが変わっていることがある
-  // (グループに載る前なので applyDisplayConfig の対象に入っていない)
+  // The font / theme may have changed by a Settings save while waiting for the start
+  // (it is not yet in a group, so applyDisplayConfig did not cover it)
   applyAppearance(session, appConfig);
-  // ペインをクリックした時にそのペインをアクティブにする。xterm がマウスレポートを
-  // アプリへ送っている間は textarea にフォーカスが移らないことがあるので、pointerdown も見る
+  // Activate the pane when it is clicked. While xterm is sending mouse reports to the app,
+  // focus may not move to the textarea, so pointerdown is watched as well
   element.addEventListener("pointerdown", () => activateSession(session.id), true);
   element.addEventListener("focusin", () => activateSession(session.id));
 
   const { button, label } = createTabButton(session.id, tabLabel(launch));
-  // ホバーで出す吹き出し (tab-tooltip.ts)。要約が無ければ -e のコマンドの全文を出す
+  // The bubble shown on hover (tab-tooltip.ts). Without a summary it shows the full -e command
   let tooltipSummary = "";
   attachTabTooltip(button, () => tooltipSummary || launch?.label || "");
   let group = creationGroup(target);
@@ -242,19 +242,19 @@ async function openTab(target: TabCreationTarget, launch?: LaunchInfo): Promise<
     apply: (title, summary) => {
       label.textContent = title;
       tooltipSummary = summary;
-      // 名前が変わるとタブの幅が変わり、右隣のタブに出ている吹き出しの位置もずれる
+      // A name change changes the tab's width, which also shifts the bubble shown for the tab to its right
       refreshTabTooltip();
     },
   });
-  // startSession を待っている間に、残っていたタブが自動で閉じて通知が出ることがある。
-  // タブが載る以上、その通知は消す。
+  // While waiting for startSession, a remaining tab may have closed automatically and shown a notice.
+  // Since a tab is now being added, remove that notice.
   clearEmptyNotice();
   setSessionExitHandler(session, () => {
     closeTab(session.id);
-    // 自動で閉じた結果ウインドウが空になると、シェルの出力ごと消えて何が起きたのか
-    // 分からない。閉じる判定 (入力の有無) をどう組んでも、判定を外した時に無言の
-    // 空ウインドウが残ることは避けられないので、痕跡はここで必ず残す。
-    // closeTab はグループから外すところまで同期で終わるので、ここで数を見てよい。
+    // If the window becomes empty because of an automatic close, the shell's output disappears with it and
+    // there is no telling what happened. However the close check (whether there was input) is built, a silent
+    // empty window cannot be avoided when it misjudges, so a trace is always left here.
+    // closeTab removes the tab from its group synchronously, so the count can be checked here.
     if (groups.length === 0) {
       showEmptyNotice();
     }
@@ -294,7 +294,7 @@ function creationGroup(target: TabCreationTarget): TerminalTab[] | undefined {
   if (target.group && groups.includes(target.group)) {
     return target.group;
   }
-  // リサイズでグループを組み直した場合は、起動を頼んだタブをたどる。
+  // If the groups were rebuilt by a resize, follow the tab whose start was requested.
   return groupOf(target.anchor) ?? groups.find((group) => group.some((tab) => target.group?.includes(tab)));
 }
 
@@ -306,7 +306,7 @@ function findTab(id: number): TerminalTab | undefined {
   return groups.flat().find((tab) => tab.session.id === id);
 }
 
-/** グループの構成が変わった時だけタブを並べ直す */
+/** Re-layout the tabs only when the group composition changes */
 function renderTabBar(): void {
   hideTabTooltip();
   const focusedButton = document.activeElement;
@@ -352,7 +352,7 @@ function tabLabel(launch?: LaunchInfo): string {
     : command;
 }
 
-/** コマンドラインからの要求をタブにする。同じ要求は 1 回だけ開く */
+/** Turn a command-line request into a tab. The same request is opened only once */
 function openLaunch(launch: LaunchInfo): Promise<void> | undefined {
   if (handledLaunches.has(launch.id)) {
     return undefined;
@@ -361,7 +361,7 @@ function openLaunch(launch: LaunchInfo): Promise<void> | undefined {
   return createTab(launch);
 }
 
-/** 最後のタブが自動で閉じた時に、空のウインドウへ出しておく説明 */
+/** The explanation shown in the empty window when the last tab closed automatically */
 let emptyNotice: HTMLElement | null = null;
 
 function showEmptyNotice(): void {
@@ -384,10 +384,10 @@ function clearEmptyNotice(): void {
 }
 
 /**
- * ウインドウが表示された時、タブが 1 つも無ければ 1 つ作る。最後のタブを閉じた
- * まま隠したウインドウを開き直すと、空のままでは Cmd+T を押すまで何もできない。
+ * When the window is shown and there are no tabs, create one. Reopening a window that was hidden
+ * with its last tab closed would otherwise leave it empty and unusable until Cmd+T is pressed.
  *
- * タブの作成中 (起動直後の初回を含む) は数に入らないので、それも待つ。
+ * Tabs being created (including the first one right after startup) are not counted, so wait for those too.
  */
 function refillIfEmpty(): void {
   if (groups.length === 0 && !hasPendingCreates()) {
@@ -396,8 +396,8 @@ function refillIfEmpty(): void {
 }
 
 /**
- * タブを切り替え、最近使った順の先頭へ持ち上げる。ユーザーが「このタブを使う」と
- * 決めた時の入口はすべてこちらを通す。
+ * Switch tabs and move the tab to the front of the most-recently-used order. Every entry point where the
+ * user decides "I will use this tab" goes through here.
  */
 function switchToTab(tabId: number) {
   if (!showTab(tabId)) {
@@ -406,7 +406,7 @@ function switchToTab(tabId: number) {
   touchMru(tabId);
 }
 
-/** タブのグループ全体を表示し、そのタブにフォーカスを移す */
+/** Show the tab's whole group and move focus to that tab */
 function showTab(tabId: number, preview = false): boolean {
   const tab = findTab(tabId);
   const group = groupOf(tab);
@@ -449,7 +449,7 @@ function setLayout(next: Layout, preview = false): void {
   render();
 }
 
-/** 配置を DOM に反映する。アクティブなセッションが変わったら、それに付いてくる表示も合わせる */
+/** Apply the layout to the DOM. When the active session changes, update what follows it as well */
 function render(): void {
   const previous = activeTabId;
   activeTabId = layout.slots.get(layout.focused) ?? null;
@@ -478,7 +478,7 @@ function render(): void {
     fitLater(tab);
   }
 
-  // 検索バー等はフォーカス中のペインの角に出す (styles.css が --pane-* を使う)
+  // The search bar etc. appear at the corner of the focused pane (styles.css uses --pane-*)
   const rect = slotRect(layout.focused, grid);
   const style = elements.terminalsContainer.style;
   style.setProperty("--pane-left", `${rect.left}%`);
@@ -487,8 +487,8 @@ function render(): void {
   style.setProperty("--pane-right", `${100 - rect.left - rect.width}%`);
   style.setProperty("--pane-bottom", `${100 - rect.top - rect.height}%`);
 
-  // 空ペインに置いていたフォーカスは、そのペインが消えた (縮小) か埋まった (背面のタブが
-  // 入った) 時に行き場を失う。そのままだと打鍵がどこにも届かないので、今のペインへ移す
+  // Focus placed on an empty pane loses its home when that pane disappears (shrinking) or is filled (a
+  // background tab moved in). Keystrokes would then go nowhere, so move it to the current pane
   if (focusedPane && (!focusedPane.isConnected || focusedPane !== panes.get(layout.focused) || activeTabId !== null)) {
     focusActive();
   }
@@ -502,7 +502,7 @@ function render(): void {
   }
 }
 
-/** グリッドのスロットごとの枠を作り、状態をクラスで付ける */
+/** Create the frame for each grid slot and mark its state with classes */
 function renderPanes(split: boolean): void {
   const wanted = new Set(slotsOf(grid));
   for (const [slot, pane] of panes) {
@@ -536,13 +536,13 @@ function createPane(slot: Slot): HTMLDivElement {
   hint.textContent = "Click to start a terminal";
   pane.appendChild(hint);
   pane.addEventListener("mousedown", (e) => {
-    // 起動を待っている間も、クリックしただけでは入力先を変えない。
+    // Even while waiting for the start, a click alone does not change the input target.
     if (e.button === 0 && e.target instanceof Element && !e.target.closest(".startup-error")) {
       e.preventDefault();
     }
   });
   pane.addEventListener("click", (e) => {
-    // 起動に失敗した理由はコピーできるように、クリックしても起動し直さない
+    // The reason for a failed start should be copyable, so clicking does not restart it
     if (e.target instanceof Element && e.target.closest(".startup-error")) {
       return;
     }
@@ -559,7 +559,7 @@ function createPane(slot: Slot): HTMLDivElement {
   return pane;
 }
 
-/** 空のペインでターミナルを起動する */
+/** Start a terminal in an empty pane */
 function startInPane(slot: Slot): void {
   const target = firstEmptySlot();
   if (target === undefined || layout.slots.has(slot) || startingSlot() !== undefined) {
@@ -579,14 +579,14 @@ function placeElement(element: HTMLElement, slot: Slot): void {
 }
 
 /**
- * フォーカス中のペインへキー入力を向ける。空のペインなら枠そのものにフォーカスを置く
- * (前のターミナルの textarea にフォーカスが残ると、見えている枠と違うシェルへ打鍵が届く)。
+ * Direct key input to the focused pane. For an empty pane, focus goes to the frame itself
+ * (if focus stayed in the previous terminal's textarea, keystrokes would reach a shell other than the visible frame).
  */
 function focusActive(): void {
   const tab = activeTab();
   if (tab) {
-    // フォーカスは同期で移す。分割時は前のペインも見えたままなので、遅らせるとその間の
-    // 打鍵が前のシェルへ届く (render が display を戻した直後なので、ここで focus できる)
+    // Move focus synchronously. When split, the previous pane stays visible, so delaying it would send the
+    // keystrokes in between to the previous shell (render has just restored display, so focus works here)
     tab.session.terminal.focus();
     fitLater(tab);
     return;
@@ -594,7 +594,7 @@ function focusActive(): void {
   panes.get(layout.focused)?.focus();
 }
 
-/** ペインがクリックされた時。ユーザーが選んだので最近使った順も動かす */
+/** When a pane is clicked. The user chose it, so the most-recently-used order moves too */
 function activateSession(tabId: number): void {
   if (tabId === activeTabId) {
     return;
@@ -605,11 +605,11 @@ function activateSession(tabId: number): void {
   }
   setLayout({ slots: layout.slots, focused: slot });
   touchMru(tabId);
-  // タッチでのスクロール等、xterm が textarea にフォーカスを移さない操作でも入力先を揃える
+  // Align the input target even for actions where xterm does not move focus to the textarea, such as touch scrolling
   focusActive();
 }
 
-/** 隣のペインへフォーカスを移す (Cmd+Option+矢印 / Windows は Alt+矢印) */
+/** Move focus to the adjacent pane (Cmd+Option+arrow / Alt+arrow on Windows) */
 function movePaneFocus(direction: Direction): void {
   const target = neighbor(layout.focused, grid, direction);
   if (target === null) {
@@ -623,8 +623,8 @@ function movePaneFocus(direction: Direction): void {
 }
 
 /**
- * 画面上の点 (CSS px) の下にあるペインをアクティブにする。ファイルのドロップ先を
- * ドロップした位置のペインにするため (別のペインの ssh 先へ送らないように)。
+ * Activate the pane under a point on the screen (CSS px), so that a file drop goes to the pane at
+ * the drop position (and is not sent to another pane's ssh host).
  */
 function activatePaneAt(x: number, y: number): void {
   const rect = elements.terminalsContainer.getBoundingClientRect();
@@ -645,8 +645,8 @@ function activatePaneAt(x: number, y: number): void {
 }
 
 /**
- * Settings で保存されたフォント・テーマ・ペインの分割を、再起動せずに反映する。
- * appConfig は main.ts / chat と共有している同じオブジェクトなので、中身を書き換える。
+ * Apply the font, theme and pane splits saved in Settings without a restart.
+ * appConfig is the same object shared with main.ts / chat, so its contents are rewritten.
  */
 function applyDisplayConfig(display: DisplayConfig): void {
   appConfig.font = display.font;
@@ -654,17 +654,17 @@ function applyDisplayConfig(display: DisplayConfig): void {
   appConfig.panes = display.panes;
   applyTerminalBackground(appConfig);
   groups.flat().forEach((tab) => applyAppearance(tab.session, appConfig));
-  // 見えているターミナルの fit もここで済む。背面のタブは表示した時に render が fit する
+  // This also fits the visible terminals. Background tabs are fitted by render when shown
   relayout();
 }
 
 /**
- * ターミナル領域の大きさから分割数を決め直す。変わったら配置を作り直し、変わらなければ
- * 見えているターミナルを新しい大きさに合わせるだけ。
+ * Recompute the number of splits from the terminal area's size. If it changed, rebuild the layout; if not,
+ * just fit the visible terminals to the new size.
  */
 function relayout(): void {
   const { clientWidth: width, clientHeight: height } = elements.terminalsContainer;
-  // 非表示のウインドウは、表示された時に実際の大きさで分割する
+  // A hidden window is split at its real size when it is shown
   if (width === 0 || height === 0) {
     return;
   }
@@ -684,7 +684,7 @@ function relayout(): void {
   showGroup(groupOf(anchor), focused?.session.id ?? null, layout.focused);
 }
 
-/** そのタブを最近使った順の先頭へ移す */
+/** Move the tab to the front of the most-recently-used order */
 function touchMru(tabId: number): void {
   const index = mruOrder.indexOf(tabId);
   if (index !== -1) {
@@ -694,9 +694,9 @@ function touchMru(tabId: number): void {
 }
 
 /**
- * レイアウトが確定してからターミナルを表示サイズに合わせる (直後は要素のサイズが
- * まだ確定していない)。待っている間にシェルが終了してタブが閉じられることがあるので、
- * dispose 済みの Terminal には触らない。
+ * Fit the terminal to its displayed size once the layout has settled (right after, the elements' sizes
+ * are not settled yet). The shell may exit and the tab may be closed while waiting, so
+ * a disposed Terminal is not touched.
  */
 function fitLater(tab: TerminalTab): void {
   setTimeout(() => {
@@ -728,8 +728,8 @@ async function closeTab(tabId: number) {
   untrackTab(tabId);
   mruOrder = mruOrder.filter((id) => id !== tabId);
 
-  // ほかのグループから補充せず、残りのタブを左上へ詰める。
-  // 切り替えは close_terminal の往復を待つ前に済ませる。
+  // Do not refill from other groups; pack the remaining tabs toward the top left.
+  // The switch is done before waiting for the close_terminal round trip.
   let nextGroup = activeGroup;
   let nextTab = activeTabId;
   const removedActiveGroup = group === activeGroup && group.length === 0;
@@ -760,10 +760,10 @@ function activeTab(): TerminalTab | undefined {
 }
 
 /**
- * 表示順で隣のタブへ移る。端まで行ったら反対の端へ回り込む (iTerm2 と同じ)。
- * 最近使った順ではなくタブバーの並び順で動くので、Ctrl+Tab の巡回とは別物。
+ * Move to the adjacent tab in display order, wrapping around to the opposite end at the edges (like iTerm2).
+ * It follows the tab bar order, not the most-recently-used order, so it is separate from Ctrl+Tab cycling.
  *
- * @param step -1 で左のタブ、1 で右のタブ
+ * @param step -1 for the tab to the left, 1 for the tab to the right
  */
 function switchToAdjacentTab(step: number): void {
   const tabs = groups.flat();
@@ -779,22 +779,22 @@ function switchToAdjacentTab(step: number): void {
 }
 
 /**
- * Cmd+Shift+[ / ] なら移動方向を返す。そうでなければ null。
+ * For Cmd+Shift+[ / ], return the direction to move. Otherwise null.
  *
- * **`key` を先に見る。** `code` はキーの物理位置 (US 配列基準) なので、JIS 配列では
- * "[" のキーが `BracketRight` として来る。配列に従った文字である `key` を優先すれば
- * どちらの配列でも刻印どおりに動く。macOS は Cmd を押している間 Shift を文字へ
- * 適用しないことがあるため、"[" と "{" の両方を受ける。
+ * **`key` is checked first.** `code` is the physical key position (based on the US layout), so on the JIS
+ * layout the "[" key arrives as `BracketRight`. Preferring `key`, the character according to the layout,
+ * works as labelled on either layout. macOS sometimes does not apply Shift to the character while Cmd
+ * is held, so both "[" and "{" are accepted.
  *
- * `code` は **`key` が文字を特定できなかった時だけ**の保険 ("Dead" /
- * "Unidentified" 等。名前付きのキーは 1 文字にならないので長さで判別できる)。
- * 文字が取れているのに `code` まで見ると、その位置に別の文字が載っている配列
- * (ドイツ語の `BracketRight` は "+" 等) でタブ移動が誤爆する。
+ * `code` is a fallback **only when `key` could not identify a character** ("Dead" /
+ * "Unidentified" etc. Named keys are not a single character, so they can be told apart by length).
+ * Looking at `code` even when a character was obtained would misfire tab moves on layouts that put
+ * a different character in that position (`BracketRight` is "+" etc. on German).
  *
- * Option (`altKey`) を弾くのは `code` で判定する側だけ。北欧系の配列では
- * "[" / "]" の入力自体に Option が要る (Option+8 / Option+9) ので、`key` が
- * 文字として取れている側で弾くと、それらの配列から刻印どおりに押しても
- * 届かなくなる (Codex 指摘)。
+ * Option (`altKey`) is rejected only on the side that decides by `code`. Nordic layouts need
+ * Option to type "[" / "]" themselves (Option+8 / Option+9), so rejecting it on the side where `key`
+ * yields a character would make it unreachable from those layouts even when pressing the labelled
+ * keys (pointed out by Codex).
  */
 function bracketTabStep(e: KeyboardEvent): number | null {
   if (!e.shiftKey || e.ctrlKey) {
@@ -828,14 +828,14 @@ function setFontSize(size: number) {
 }
 
 /**
- * アクティブなタブのスクロールバックと画面を消す (Cmd+K。iTerm2 の Clear Buffer)。
+ * Clear the active tab's scrollback and screen (Cmd+K; iTerm2's Clear Buffer).
  *
- * シェルへは何も送らない。`terminal.clear()` はカーソルのある行 (プロンプト) を
- * 最上行へ持ち上げてそれ以外を捨てるので、入力中のコマンドはそのまま残る。
+ * Nothing is sent to the shell. `terminal.clear()` moves the cursor's line (the prompt) up to the
+ * top row and discards everything else, so the command being typed stays as it is.
  *
- * 代替バッファ (vim / less 等の全画面アプリ) が表示中の時は何もしない。そちらを
- * 消してもアプリは描き直さず、画面が空のまま操作だけ効く状態になる。スクロール
- * バックは通常バッファ側にあり、アプリを抜ければそのまま見える。
+ * Does nothing while the alternate buffer (a full-screen app such as vim / less) is shown. Clearing it
+ * would not make the app redraw, leaving an empty screen whose controls still work. The scroll-
+ * back is in the normal buffer and is visible as is once the app exits.
  */
 function clearActiveTerminal(): void {
   const terminal = activeTab()?.session.terminal;
@@ -848,31 +848,31 @@ function clearActiveTerminal(): void {
 
 // ── Ctrl+Tab Cycling ─────────────────────────────────────────────────────────
 //
-// ブラウザや VSCode と同じ「最近使った順」の巡回。Ctrl を押している間は順序を
-// 固定したまま表示だけ動かし、Ctrl を離した時点のタブを先頭へ確定する。これで
-// Ctrl+Tab を単発で繰り返すと 2 つのタブを行き来し、Ctrl を押したまま Tab を
-// 2 回・3 回と押すと 2 つ前・3 つ前のタブへ届く。
+// Most-recently-used cycling as in browsers and VSCode. While Ctrl is held the order stays
+// fixed and only the display moves; the tab shown when Ctrl is released is committed to the front. So
+// repeating single Ctrl+Tab presses goes back and forth between two tabs, and pressing Tab
+// 2 or 3 times while holding Ctrl reaches the tab 2 or 3 back.
 
 /**
- * 巡回を 1 つ進める。
+ * Advance the cycle by one.
  *
- * @param step 1 で過去へ (Ctrl+Tab)、-1 で戻る (Ctrl+Shift+Tab)
+ * @param step 1 goes back in time (Ctrl+Tab), -1 goes forward (Ctrl+Shift+Tab)
  */
 function cycleTabs(step: number): void {
   if (!cycle) {
-    // 巡回中は順序を固定する。1 回ごとに並べ替えると Tab を押し続けても
-    // 2 つのタブを往復するだけになり、3 つ前のタブへ届かない。
+    // The order is fixed while cycling. Reordering on every press would just bounce between two tabs
+    // however long Tab is pressed, and never reach the tab 3 back.
     const order = mruOrder.filter((id) => findTab(id));
     if (!order.some((id) => id !== activeTabId)) {
       return;
     }
-    // 空のペインにフォーカスがある時は今のタブが無いので、最初の 1 回で先頭 (最後に使ったタブ) へ届くようにする
+    // When an empty pane has focus there is no current tab, so the first press reaches the front (the last used tab)
     const current = activeTabId === null ? -1 : order.indexOf(activeTabId);
     const index = current !== -1 ? current : step > 0 ? -1 : order.length;
     cycle = { order, index };
   }
 
-  // 巡回中にシェルが終了してタブが閉じることがある。消えた id は飛ばす。
+  // The shell may exit and close a tab during cycling. Skip ids that are gone.
   const { order } = cycle;
   for (let i = 0; i < order.length; i++) {
     cycle.index = (cycle.index + step + order.length) % order.length;
@@ -883,13 +883,13 @@ function cycleTabs(step: number): void {
   cycle = null;
 }
 
-/** Ctrl が離れた時点で、表示中のタブを最近使った順の先頭へ確定する */
+/** When Ctrl is released, commit the tab being shown to the front of the most-recently-used order */
 function commitCycle(): void {
   if (!cycle) {
     return;
   }
   cycle = null;
-  // 閉じたタブの配置変更から確定した時、activeTabId はまだ閉じたタブを指している
+  // When committing from a layout change caused by a closed tab, activeTabId still points at the closed tab
   const shown = activeTabId;
   if (shown !== null && findTab(shown)) {
     touchMru(shown);
@@ -897,9 +897,9 @@ function commitCycle(): void {
 }
 
 /**
- * Ctrl+Tab を xterm より先に捕まえる。xterm は Ctrl の有無に関わらず Tab を
- * タブ文字として pty へ送る (Keyboard.ts の keyCode 9) ので、バブリングを待つと
- * シェルの補完が動いてしまう。capture で拾って伝播ごと止める。
+ * Catch Ctrl+Tab before xterm. xterm sends Tab to the pty as a tab character whether or not Ctrl
+ * is held (keyCode 9 in Keyboard.ts), so waiting for bubbling would
+ * trigger shell completion. Catch it in the capture phase and stop propagation entirely.
  */
 function handleCycleKeydown(e: KeyboardEvent): void {
   if (e.target instanceof Element && e.target.closest("#agent-chat")) return;
@@ -919,7 +919,7 @@ function handleCycleKeyup(e: KeyboardEvent): void {
 
 // ── Keyboard Shortcuts ───────────────────────────────────────────────────────
 
-/** キーを消費する。xterm (textarea のリスナー) へも、既定の動作へも渡さない */
+/** Consume the key. Pass it neither to xterm (the textarea's listener) nor to the default action */
 function consume(e: KeyboardEvent): void {
   e.preventDefault();
   e.stopPropagation();
@@ -932,11 +932,11 @@ function selectTabByNumber(digit: number): void {
 }
 
 /**
- * アクティブなタブの選択範囲をクリップボードへ。選択が無ければ何もしない。
+ * Copy the active tab's selection to the clipboard. Does nothing if there is no selection.
  *
- * Clipboard API は secure context でしか生えない。Tauri の webview は secure context
- * だが、無かった時は copy コマンドに落とす (xterm が自分の要素の copy イベントで
- * 選択範囲を書き込む。ターミナルにフォーカスがある時だけ効く)。
+ * The Clipboard API only exists in a secure context. Tauri's webview is a secure context,
+ * but if it is missing, fall back to the copy command (xterm writes the selection in its
+ * element's copy event. Works only while the terminal has focus).
  */
 function copySelection(): boolean {
   const selection = activeTab()?.session.terminal.getSelection() ?? "";
@@ -954,19 +954,19 @@ function copySelection(): boolean {
 }
 
 /**
- * Windows のショートカット (Windows Terminal に合わせる)。
+ * Windows shortcuts (matching Windows Terminal).
  *
- * macOS の Cmd に当たるキーが無く、Ctrl 単独はシェルのキー (Ctrl+W で単語削除、
- * Ctrl+T で文字の入れ替え等) なので、タブと検索は Ctrl+Shift に寄せる。
- * フォントサイズ (Ctrl+= / Ctrl+- / Ctrl+0) とコピー・貼り付けは Windows Terminal と同じ。
+ * There is no key corresponding to macOS's Cmd, and Ctrl alone is for shell keys (Ctrl+W deletes a word,
+ * Ctrl+T transposes characters, etc.), so tabs and search are moved to Ctrl+Shift.
+ * Font size (Ctrl+= / Ctrl+- / Ctrl+0) and copy / paste are the same as Windows Terminal.
  *
- * xterm は Ctrl 付きのキーを制御文字として pty へ送るので、Ctrl+Tab と同じく
- * document の capture で先に拾って伝播を止める。キーは `code` (物理位置) で見る。
- * Shift を押しているので `key` は配列ごとに違う記号になるため。
+ * xterm sends keys with Ctrl to the pty as control characters, so like Ctrl+Tab they are
+ * caught first in the capture phase on document and propagation is stopped. Keys are checked by
+ * `code` (physical position), because with Shift held `key` is a different symbol on each layout.
  */
 function handleWindowsKeydown(e: KeyboardEvent): void {
   if (e.target instanceof Element && e.target.closest("#agent-chat")) return;
-  // Alt+矢印でペイン間を移る (Windows Terminal と同じ)。分割していない時はシェルへ通す
+  // Alt+arrow moves between panes (same as Windows Terminal). When not split, it is passed to the shell
   const paneDirection = ARROW_DIRECTIONS[e.key];
   if (paneDirection && e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && grid.cols * grid.rows > 1) {
     consume(e);
@@ -976,8 +976,8 @@ function handleWindowsKeydown(e: KeyboardEvent): void {
   if (e.altKey || e.metaKey) {
     return;
   }
-  // F3 / Shift+F3 は検索バーが開いている時だけ奪う。閉じている時は mc 等の
-  // ファンクションキーとして pty へ流す。
+  // F3 / Shift+F3 are taken only while the search bar is open. When it is closed they go to the pty
+  // as function keys for mc and the like.
   if (e.key === "F3" && !e.ctrlKey && isSearchOpen()) {
     consume(e);
     findInTerminal(e.shiftKey ? -1 : 1);
@@ -987,18 +987,18 @@ function handleWindowsKeydown(e: KeyboardEvent): void {
     return;
   }
 
-  // 検索欄でのコピー・貼り付けは入力欄の既定の動作のまま
+  // Copy / paste in the search field keep the input's default behavior
   if ((e.code === "KeyC" || e.code === "KeyV") && e.target instanceof HTMLInputElement) {
     return;
   }
-  // 貼り付けは既定の動作 (textarea への paste イベント) に任せ、xterm がそれを pty へ
-  // 送る。xterm の keydown まで届くと ^V を送ってイベントを止めてしまうので、
-  // 伝播だけ止めて preventDefault はしない。
+  // Paste is left to the default action (a paste event on the textarea), and xterm sends it to the
+  // pty. If it reached xterm's keydown, xterm would send ^V and stop the event, so
+  // only propagation is stopped, without preventDefault.
   if (e.code === "KeyV") {
     e.stopPropagation();
     return;
   }
-  // Ctrl+C は選択がある時だけコピー。無ければ従来どおり割り込み (^C) として pty へ
+  // Ctrl+C copies only when there is a selection. Otherwise it goes to the pty as an interrupt (^C) as before
   if (e.code === "KeyC" && !e.shiftKey) {
     if (copySelection()) {
       consume(e);
@@ -1058,11 +1058,11 @@ function handleWindowsKeydown(e: KeyboardEvent): void {
 }
 
 function handleKeydown(e: KeyboardEvent) {
-  // Ctrl は pty に通す。Ctrl+W (直前の単語を削除) や Ctrl+N (履歴を次へ) は
-  // シェルの日常的なキーバインドで、奪うとタブごとシェルが消える。
-  // 例外は Ctrl+Tab だけで、こちらは handleCycleKeydown が先に捕まえる
-  // (tty では Ctrl+Tab と Tab を区別できないので、奪ってもシェルのキーバインドは
-  // 素の Tab で届く)。
+  // Ctrl is passed to the pty. Ctrl+W (delete the previous word) and Ctrl+N (next in history) are
+  // everyday shell key bindings, and taking them would make the tab (and its shell) disappear.
+  // The only exception is Ctrl+Tab, which handleCycleKeydown catches first
+  // (a tty cannot tell Ctrl+Tab from Tab, so even if taken, the shell's key binding still
+  // arrives as a plain Tab).
   if (!e.metaKey) {
     return;
   }
@@ -1091,7 +1091,7 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault();
     openAi();
   } else if (e.key === "g" || e.key === "G") {
-    // macOS は Cmd を押している間 Shift を文字へ適用しないことがあるので両方受ける
+    // macOS sometimes does not apply Shift to the character while Cmd is held, so accept both
     e.preventDefault();
     findInTerminal(e.shiftKey ? -1 : 1);
   } else if (e.key === "t" || e.key === "n") {
@@ -1130,22 +1130,22 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
   void initRemoteDrop(ui.terminalsContainer, () => activeTab()?.session, activatePaneAt);
   document.addEventListener("keydown", handleCycleKeydown, true);
   document.addEventListener("keyup", handleCycleKeyup, true);
-  // ウインドウが背面へ回ると Ctrl の keyup が届かない (吹き出しは blur で隠れる)。
-  // 巡回したまま残すと、次の Ctrl+Tab が古い順序の続きから動く。
+  // When the window goes to the background, Ctrl's keyup does not arrive (the popover hides on blur).
+  // If cycling were left in progress, the next Ctrl+Tab would continue from the stale order.
   window.addEventListener("blur", commitCycle);
   if (IS_WINDOWS) {
     document.addEventListener("keydown", handleWindowsKeydown, true);
   } else {
     document.addEventListener("keydown", handleKeydown);
   }
-  // 最初のタブより先にグリッドを決める (大きなウインドウでは最初から分割して出す)
+  // Decide the grid before the first tab (a large window is split from the start)
   relayout();
   render();
-  // ウインドウの大きさだけでなく、要約バーの出し入れでも領域の高さは変わる
+  // The area's height changes not only with the window size but also when the summary bar is shown or hidden
   new ResizeObserver(relayout).observe(ui.terminalsContainer);
 
-  // 起動済みのところへ届いた要求。表示の合図 (window-shown) より先に送られてくるので、
-  // ここで同期的に createTab で起動を予約すれば、空のタブは補充されない
+  // Requests that arrived after startup. They are sent before the show signal (window-shown),
+  // so reserving a start here synchronously with createTab prevents an empty tab from being added
   try {
     await getCurrentWebviewWindow().listen<LaunchInfo>("launch-requested", ({ payload }) => {
       openLaunch(payload);
@@ -1157,7 +1157,7 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
     await getCurrentWebviewWindow().listen<DisplayConfig>("display-config-changed", ({ payload }) => {
       applyDisplayConfig(payload);
     });
-    // 起動時の get_config からこの購読までの間に保存されていたら、その通知は届いていない
+    // If something was saved between get_config at startup and this subscription, that notice did not arrive
     const latest = await loadConfig();
     const pick = (c: DisplayConfig): DisplayConfig => ({ font: c.font, theme: c.theme, panes: c.panes });
     if (JSON.stringify(pick(latest)) !== JSON.stringify(pick(appConfig))) {
@@ -1166,23 +1166,23 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
   } catch (e) {
     console.error("Failed to subscribe to the display-config-changed event:", e);
   }
-  // 起動時の引数や、購読より前に届いた要求。あればそれを最初のタブにする
+  // Arguments at startup, or requests that arrived before subscribing. If any, make it the first tab
   const launches = await invoke<LaunchInfo[]>("pending_launches").catch((e) => {
     console.error("Failed to read pending launches:", e);
     return [] as LaunchInfo[];
   });
 
-  // 最初のタブを先に作り始める。起動の予約があるので、購読の直後に
-  // 表示の合図が来ても二重には作らない。
+  // Start creating the first tab first. Since a start is reserved, a show signal right after
+  // subscribing does not create a second one.
   const opening = launches.map(openLaunch).filter((p) => p !== undefined);
   const firstTab =
     opening.length > 0 || groups.length > 0 || hasPendingCreates()
       ? Promise.all(opening)
       : createTab();
 
-  // 表示の合図は Rust が main / small を出すたびに送る (起動時の最初の表示は
-  // この購読より前なので届かないが、上の createTab が同じ役を果たす)。
-  // 購読に失敗しても、Cmd+T で作れるので初期化は止めない。
+  // Rust sends the show signal every time it shows main / small (the first show at startup
+  // happens before this subscription and does not arrive, but the createTab above plays the same role).
+  // Even if subscribing fails, tabs can be created with Cmd+T, so initialization is not stopped.
   try {
     await getCurrentWebviewWindow().listen("window-shown", refillIfEmpty);
   } catch (e) {

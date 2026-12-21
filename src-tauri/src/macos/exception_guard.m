@@ -1,23 +1,25 @@
-// AppKit がイベントの処理中に投げた Objective-C 例外を受け止める。呼び出し側は `objc_exception.rs`。
+// Catches Objective-C exceptions that AppKit throws while handling events. The caller is `objc_exception.rs`.
 //
-// tao は NSApplication のサブクラス TaoApp と NSWindow のサブクラス TaoWindow の -sendEvent: を
-// Rust の `extern "C"` 関数で上書きし、その中から [super sendEvent:] を呼んでいる。AppKit が
-// イベントの処理中に投げた NSException は、普通の Cocoa アプリなら -[NSApplication run] が
-// 受け止めて報告するだけで済むが、tao の Rust のフレームを越えようとした時点で Rust が abort する
-// (「panic in a function that cannot unwind」)。
+// tao overrides -sendEvent: of TaoApp (a subclass of NSApplication) and TaoWindow (a subclass of
+// NSWindow) with Rust `extern "C"` functions, and calls [super sendEvent:] from inside them. In a normal
+// Cocoa app, an NSException that AppKit throws while handling an event is just caught and reported by
+// -[NSApplication run], but here Rust aborts the moment it tries to cross tao's Rust frames
+// ("panic in a function that cannot unwind").
 //
-// tao の super 呼び出しが着く NSApplication と NSWindow 自身の実装を差し替え、例外を Rust の
-// フレームに届く前にここで受け止める。受け止めた後は記録してイベントループを続ける。
-// NSWindow も包むのは、TaoWindow の -sendEvent: と、TaoApp が Cmd 付きの keyUp を
-// [keyWindow sendEvent:] で直接ウィンドウへ送る経路が、NSApplication の -sendEvent: を通らないため。
+// This replaces the implementations of NSApplication and NSWindow themselves, where tao's super calls
+// land, and catches the exception here before it reaches the Rust frames. After catching it, it logs
+// the exception and lets the event loop continue.
+// NSWindow is wrapped too because TaoWindow's -sendEvent:, and the path where TaoApp sends Cmd keyUp
+// events straight to the window with [keyWindow sendEvent:], do not go through NSApplication's
+// -sendEvent:.
 //
-// 受け止められるのは、差し替えた実装から Rust のフレームを挟まずに届いた例外だけ。途中で Rust の
-// コールバック (objc2 のメソッド等) に入り、そこから呼んだ AppKit が投げた例外は、ここへ届く前に
-// そのフレームで abort する (release が panic = "abort" なので、objc2 の define_class! が出す
-// `extern "C-unwind"` のメソッドでも abort する)。
+// Only exceptions that reach the replaced implementation without passing through Rust frames can be
+// caught. An exception thrown by AppKit called from a Rust callback in between (an objc2 method etc.)
+// aborts in that frame before it gets here (release uses panic = "abort", so it aborts even in the
+// `extern "C-unwind"` methods that objc2's define_class! generates).
 //
-// objc2::exception::catch は使わない。閉包を Rust のトランポリン越しに呼ぶので、例外を投げる側と
-// 受け止める側の間に Rust のフレームが挟まる (panic = "abort" のビルドではそこで abort する)。
+// objc2::exception::catch is not used. It calls the closure through a Rust trampoline, so Rust frames
+// sit between the thrower and the catcher (a panic = "abort" build aborts there).
 
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
@@ -32,7 +34,8 @@ static IMP original_app_send_event = NULL;
 static IMP original_window_send_event = NULL;
 static char *log_path = NULL;
 
-// これより大きくなったら書き直す (落ちずに繰り返し投げられる例外でディスクを埋めない)
+// Rewrite the file once it grows beyond this (so that an exception thrown repeatedly without
+// crashing does not fill the disk)
 static const unsigned long long LOG_LIMIT_BYTES = 1024 * 1024;
 
 static void report(NSString *where, NSString *name, NSString *reason, NSArray *symbols) {
@@ -41,7 +44,7 @@ static void report(NSString *where, NSString *name, NSString *reason, NSArray *s
     NSString *entry = [NSString
         stringWithFormat:@"%@ Astragal %@: uncaught %@ in -[%@ sendEvent:]: %@\n%@\n\n", [NSDate date],
                          version, name, where, reason, [symbols componentsJoinedByString:@"\n"]];
-    // -reportException: は使わない。NSApplicationCrashOnExceptions が有効だとそこで落ちる
+    // -reportException: is not used. With NSApplicationCrashOnExceptions enabled, it crashes there
     NSLog(@"%@", entry);
 
     if (log_path == NULL) {
@@ -53,7 +56,8 @@ static void report(NSString *where, NSString *name, NSString *reason, NSArray *s
                                   withIntermediateDirectories:YES
                                                    attributes:nil
                                                         error:NULL];
-        // NSFileManager の createFileAtPath: は一時ファイルを経由して置き換えるので使わない (置けない環境がある)
+        // NSFileManager's createFileAtPath: replaces the file through a temporary file, so it is not
+        // used (some environments cannot create one)
         struct stat st;
         bool too_large = stat(log_path, &st) == 0 && (unsigned long long)st.st_size > LOG_LIMIT_BYTES;
         int fd = open(log_path, O_WRONLY | O_CREAT | O_CLOEXEC | (too_large ? O_TRUNC : O_APPEND), 0644);
@@ -75,7 +79,7 @@ static void report(NSString *where, NSString *name, NSString *reason, NSArray *s
         }
         close(fd);
     } @catch (id ignored) {
-        // ログが書けないことでイベントループを止めない
+        // Failing to write the log must not stop the event loop
     }
 }
 
@@ -109,7 +113,8 @@ static bool replace(Class cls, IMP *original, IMP guarded) {
     return *original != NULL;
 }
 
-// 起動時に main スレッドから 1 回呼ぶ。2 回目以降は何もしない。log_file が NULL なら NSLog だけに出す
+// Called once from the main thread at startup. Later calls do nothing. If log_file is NULL, output goes
+// only to NSLog
 bool astragal_guard_send_event(const char *log_file) {
     if (log_file != NULL && log_path == NULL) {
         log_path = strdup(log_file);

@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Dock とアプリスイッチャーに出さない。起動直後に Dock アイコンが一瞬出て
-	     消えるのを避けるため、実行時の activation policy とは別にここでも指定する。 -->
+	<!-- Keep the app out of the Dock and the app switcher. Set here as well as by the activation policy at
+	     run time, so that the Dock icon does not flash up and disappear right after launch. -->
 	<key>LSUIElement</key>
 	<true/>
   <key>CFBundleIconName</key><string>Astragal</string>

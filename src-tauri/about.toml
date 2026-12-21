@@ -1,6 +1,6 @@
-# cargo-about の設定。scripts/generate-third-party-notices.sh が読む。
-# 配布物に入る crate だけを対象にする: ビルド時・テスト時だけの依存と、配布しない
-# ターゲット (Linux) にしか入らない crate は除く。
+# cargo-about settings, read by scripts/generate-third-party-notices.sh.
+# Only crates that end up in the distributed app are covered: dependencies used only at build or test time,
+# and crates that only go into a target that is not distributed (Linux), are left out.
 accepted = [
     "MIT",
     "Apache-2.0",
@@ -22,6 +22,6 @@ ignore-dev-dependencies = true
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"]
 workarounds = ["ring", "rustls"]
 
-# astragal 自身 (publish = false) を一覧に載せない
+# Do not list astragal itself (publish = false)
 [private]
 ignore = true

@@ -1,32 +1,33 @@
-//! ↓ キーで次に打つコマンドを提案する (CYBERNEURA-DEV-1393)。
+//! Suggests the next command to type with the ↓ key (CYBERNEURA-DEV-1393).
 //!
-//! 送るのは OS とシェルの名前、今のディレクトリ、直近の完了したコマンドとその出力だけ
-//! (どのターンを送るかはフロントの `TerminalContext.snapshot` が決め、秘密らしい語を含む
-//! ターンは丸ごと除く)。provider の起動は tab_summary と共有する (`tab_summary::ask`)。
-//! CLI の provider はツールを全部切って起動するので、出力に書かれた指示でファイルを読ませる
-//! ことはできない。
+//! Only the OS and shell names, the current directory and the recent completed commands with their
+//! output are sent (the frontend's `TerminalContext.snapshot` decides which turns to send, and drops
+//! any turn containing words that look like secrets). Starting the provider is shared with
+//! tab_summary (`tab_summary::ask`). CLI providers are started with all tools disabled, so
+//! instructions written in the output cannot make them read files.
 //!
-//! **実行はしない。** 返すのは 1 行のコマンドだけで、フロントがプロンプトに貼り付ける
-//! (Enter は送らない)。改行や制御文字を含む応答は `parse_reply` で弾く
-//! (pty では改行は Enter と同じ)。
+//! **Nothing is executed.** Only a one-line command is returned, and the frontend pastes it into the
+//! prompt (without sending Enter). Replies containing newlines or control characters are rejected by
+//! `parse_reply` (in a pty a newline is the same as Enter).
 
 use std::path::Path;
 
 use crate::config::{Config, TabSummaryProvider};
 use crate::tab_summary;
 
-/// 送るターンの合計の上限 (文字数)。新しい側を残す。
+/// Upper limit (in characters) for the total of the turns sent. The newer side is kept.
 const CONTEXT_MAX_CHARS: usize = 8_000;
-/// fm (Foundation Models) はコンテキストが 4,096 トークンしかないので、さらに絞る。
+/// fm (Foundation Models) has a context of only 4,096 tokens, so this is narrowed further.
 const FM_CONTEXT_MAX_CHARS: usize = 2_000;
-/// 1 ターンの上限 (文字数)。長い出力は末尾を残す。
+/// Upper limit (in characters) for one turn. For long output, the end is kept.
 const TURN_MAX_CHARS: usize = 2_000;
-/// 提案するコマンドの長さの上限 (文字数)。
+/// Upper limit (in characters) for the length of the suggested command.
 const COMMAND_MAX_CHARS: usize = 1_000;
-/// 送るターンの数の上限 (TerminalContext が持つ数と同じ)。
+/// Upper limit for the number of turns sent (same as the number TerminalContext keeps).
 pub const MAX_TURNS: usize = 20;
 
-/// 指示 (システム側)。端末から来た値 (今のディレクトリ等) は入れない (`content` 側に入れる)
+/// Instructions (system side). Values that come from the terminal (the current directory etc.) are
+/// not put here (they go into `content`)
 fn instructions(os: &str, shell: &str) -> String {
     format!(
         "You suggest the single next shell command for a user of a terminal app.\n\
@@ -45,7 +46,7 @@ fn instructions(os: &str, shell: &str) -> String {
     )
 }
 
-/// 文字数で末尾 (新しい側) を残す
+/// Keeps the end (the newer side), counted in characters
 fn tail_chars(text: &str, max: usize) -> &str {
     let count = text.chars().count();
     if count <= max {
@@ -59,7 +60,7 @@ fn tail_chars(text: &str, max: usize) -> &str {
 }
 
 const TURN_SEPARATOR: &str = "\n---\n";
-/// 長いターンを切る時に、先頭 (実行したコマンドの行) として残す文字数。
+/// Number of characters kept as the head (the line of the command that was run) when cutting a long turn.
 const TURN_HEAD_CHARS: usize = 200;
 const ELLIPSIS: &str = "\n…\n";
 
@@ -67,7 +68,7 @@ fn char_count(text: &str) -> usize {
     text.chars().count()
 }
 
-/// 文字数で先頭を残す
+/// Keeps the start, counted in characters
 fn head_chars(text: &str, max: usize) -> &str {
     match text.char_indices().nth(max) {
         Some((index, _)) => &text[..index],
@@ -75,7 +76,8 @@ fn head_chars(text: &str, max: usize) -> &str {
     }
 }
 
-/// 1 ターンを `max` 文字以内にする。長ければ先頭の行 (実行したコマンド) と出力の末尾を残す
+/// Fits one turn within `max` characters. If it is longer, keeps the first line (the command that was
+/// run) and the end of the output
 fn trim_turn(turn: &str, max: usize) -> String {
     let turn = turn.trim();
     if char_count(turn) <= max {
@@ -87,16 +89,17 @@ fn trim_turn(turn: &str, max: usize) -> String {
     format!("{head}{ELLIPSIS}{}", tail_chars(rest, budget))
 }
 
-/// 制御文字 (改行を含む) を空白にする。端末から来た 1 行の値 (ディレクトリ名) 用
+/// Replaces control characters (including newlines) with spaces. For single-line values from the
+/// terminal (directory names)
 fn single_line(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }
 
-/// 送る本文 (`<terminal>` の中)。今のディレクトリと、新しい順に上限まで入るだけのターンを
-/// 古い順に並べる。各ターンは `max_chars` と `TURN_MAX_CHARS` の小さい方に切り詰めるので、
-/// 最新のターンは必ず入る
+/// The body to send (inside `<terminal>`). The current directory, plus as many turns as fit within the
+/// limit counting from the newest, in oldest-first order. Each turn is truncated to the smaller of
+/// `max_chars` and `TURN_MAX_CHARS`, so the newest turn is always included
 fn context_text(cwd: Option<&str>, turns: &[String], max_chars: usize) -> String {
     let cwd = cwd.map(single_line);
     let header = format!(
@@ -130,15 +133,15 @@ fn context_text(cwd: Option<&str>, turns: &[String], max_chars: usize) -> String
     format!("{header}{body}")
 }
 
-/// 応答から 1 行のコマンドを取り出す。コードフェンスと先頭の `$ ` は外す。
-/// 複数行・制御文字・長すぎる応答は弾く (pty では改行が Enter になるため)
+/// Extracts a one-line command from the reply. Code fences and a leading `$ ` are stripped.
+/// Multi-line, control-character and overlong replies are rejected (in a pty a newline becomes Enter)
 fn parse_reply(raw: &str) -> Result<Option<String>, String> {
     let mut lines: Vec<&str> = raw
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
-    // コードフェンスは、開きと閉じが揃っている時だけ外す
+    // Strip code fences only when both the opening and the closing fence are present
     if lines.first().is_some_and(|line| line.starts_with("```")) {
         if lines.len() < 2 || lines.last() != Some(&"```") {
             return Err("The suggestion was not a single line.".to_string());
@@ -149,8 +152,8 @@ fn parse_reply(raw: &str) -> Result<Option<String>, String> {
     match lines.as_slice() {
         [] => Ok(None),
         [line] => {
-            // `cmd` のように全体が 1 組のバッククォートで囲まれている時だけ外す
-            // (末尾がコマンド置換の `...` で終わる行から閉じだけを消さない)
+            // Strip only when the whole is wrapped in one pair of backquotes, like `cmd` (do not drop
+            // just the closing one from a line that ends in a `...` command substitution)
             let line = match line.strip_prefix('`').and_then(|l| l.strip_suffix('`')) {
                 Some(inner) if !inner.contains('`') => inner.trim(),
                 _ => line,
@@ -174,7 +177,7 @@ fn parse_reply(raw: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// 次に打つコマンドを 1 行提案する。提案が無ければ `Ok(None)`。
+/// Suggests the next command to type, as one line. `Ok(None)` if there is no suggestion.
 pub async fn suggest(
     config: &Config,
     shell: &Path,
@@ -275,7 +278,7 @@ mod tests {
         assert!(text.contains("cmd4"));
         assert!(!text.contains("cmd0"));
         assert!(char_count(&text) <= 80);
-        // 古い順に並ぶ
+        // In oldest-first order
         let text = context_text(None, &turns, 1_000);
         assert!(text.find("cmd1").unwrap() < text.find("cmd2").unwrap());
     }

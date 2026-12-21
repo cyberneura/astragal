@@ -1,13 +1,14 @@
-//! Ask AI (Cmd+I): 自然言語の依頼から 1 行のシェルコマンドを作ってもらう。
+//! Ask AI (Cmd+I): has a one-line shell command made from a natural-language request.
 //!
-//! provider が anthropic なら Messages API を直接叩く (Rust には公式 SDK が無い。effort を
-//! 送れるのはこの経路だけ)。それ以外 (Claude Code / Codex の CLI、fm、OpenAI) はタブ要約と
-//! 同じ `tab_summary::ask_with` で呼ぶ。CLI はツールを全部切り、sandbox を必須にして起動する。
-//! API キーは Rust 側にだけ置き、webview には渡さない。
+//! With the anthropic provider it calls the Messages API directly (there is no official Rust SDK, and
+//! this is the only path that can send effort). The others (the Claude Code / Codex CLIs, fm, OpenAI)
+//! are called through `tab_summary::ask_with`, the same as tab summary. CLIs are started with all
+//! tools disabled and the sandbox required. API keys stay on the Rust side and are never passed to
+//! the webview.
 //!
-//! **返ってきたコマンドは実行しない。** フロントがプロンプトに打ち込むだけで、Enter は
-//! ユーザーが押す。そのため改行や制御文字を含む応答は、打ち込んだ瞬間に実行されたり
-//! 端末を操作したりしないよう、ここで弾く (`parse_reply`)。
+//! **The returned command is never executed.** The frontend only types it into the prompt, and the user
+//! presses Enter. So replies containing newlines or control characters are rejected here
+//! (`parse_reply`), so that they cannot run the moment they are typed or control the terminal.
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -19,26 +20,29 @@ use crate::tab_summary;
 
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2023-06-01";
-/// 応答は 1 行だが、adaptive thinking の分も max_tokens に数えられるので余裕を持たせる。
+/// The reply is one line, but adaptive thinking also counts toward max_tokens, so leave headroom.
 const MAX_TOKENS: u32 = 4096;
-/// 応答待ちの上限。ネットワークが詰まった時に入力欄が「考え中」のまま残らないように。
+/// Upper limit for waiting on the reply, so the input field does not stay "thinking" when the network
+/// is stuck.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
-/// 依頼と一緒に送る選択テキストの上限 (文字数)。黙って切り詰めず、超えたら断る。
+/// Upper limit (in characters) for the selected text sent with the request. It is not truncated
+/// silently; the request is refused when it is exceeded.
 pub const MAX_SELECTION_CHARS: usize = 20_000;
-/// モデルが「コマンドにできない」と答える時の接頭辞。プロンプトで指示している。
+/// Prefix the model uses when it answers that it cannot make a command. Instructed in the prompt.
 const DECLINE_PREFIX: &str = "# ";
 
-/// fm (Foundation Models) に送る依頼と選択の合計の上限 (文字数)。コンテキストが 4,096 トークン
-/// しかなく、指示と応答もそこに入る (タブ要約の `FM_CONTENT_MAX_CHARS` と同じ値)
+/// Upper limit (in characters) for the request plus the selection sent to fm (Foundation Models). The
+/// context is only 4,096 tokens, and the instructions and reply must fit in it too (same value as the
+/// tab summary's `FM_CONTENT_MAX_CHARS`)
 const FM_MAX_INPUT_CHARS: usize = 2_000;
 
-/// フロントへ返す結果。
+/// Result returned to the frontend.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "text", rename_all = "lowercase")]
 pub enum Suggestion {
-    /// プロンプトへ打ち込んでよい 1 行のコマンド
+    /// One-line command that may be typed into the prompt
     Command(String),
-    /// コマンドにできなかった理由。打ち込まずに入力欄へ表示する
+    /// Reason it could not be made into a command. Shown in the input field without typing anything
     Message(String),
 }
 
@@ -92,7 +96,7 @@ fn request_body(
     body
 }
 
-/// 応答の本文を取り出す。拒否・打ち切りは理由を付けたエラーにする。
+/// Extracts the reply text. Refusals and truncation become errors with a reason.
 fn response_text(response: &Value) -> Result<String, String> {
     match response["stop_reason"].as_str() {
         Some("refusal") => return Err("The model declined this request.".to_string()),
@@ -111,11 +115,12 @@ fn response_text(response: &Value) -> Result<String, String> {
     Ok(text)
 }
 
-/// モデルの応答を、打ち込んでよいコマンドか表示するだけのメッセージに振り分ける。
+/// Sorts the model's reply into a command that may be typed in, or a message that is only displayed.
 ///
-/// 改行が残るものは打ち込まない。xterm への入力として pty に流すので、改行は Enter と
-/// 同じ意味になり、ユーザーが見る前に実行されてしまう。ESC 等の制御文字も同じ理由で
-/// 断る (シェルのキーバインドや端末の操作として解釈されうる)。
+/// Anything with a remaining newline is not typed in. It is fed to the pty as xterm input, where a
+/// newline means the same as Enter and would run it before the user sees it. Control characters such
+/// as ESC are refused for the same reason (they can be interpreted as shell key bindings or terminal
+/// operations).
 pub fn parse_reply(raw: &str) -> Result<Suggestion, String> {
     let text = strip_code_fence(raw.trim()).trim();
     if text.is_empty() {
@@ -136,10 +141,10 @@ pub fn parse_reply(raw: &str) -> Result<Suggestion, String> {
     Ok(Suggestion::Command(command))
 }
 
-/// 指示しても付いてくることがあるコードフェンスと、全体を囲むバッククォートを外す。
+/// Strips code fences that come along despite the instructions, and backquotes wrapping the whole reply.
 fn strip_code_fence(text: &str) -> &str {
     if let Some(inner) = text.strip_prefix("```").and_then(|t| t.strip_suffix("```")) {
-        // 開きフェンスの行の残り (言語名) は捨てる
+        // Discard the rest of the opening fence line (the language name)
         return match inner.split_once('\n') {
             Some((_, body)) => body,
             None => inner,
@@ -155,7 +160,7 @@ fn strip_code_fence(text: &str) -> &str {
     text
 }
 
-/// API のエラー応答を、ユーザーが原因を判断できる 1 行にする。
+/// Turns an API error response into one line from which the user can judge the cause.
 fn api_error(status: reqwest::StatusCode, body: &str) -> String {
     let detail = serde_json::from_str::<Value>(body).ok().and_then(|value| {
         let error = &value["error"];
@@ -171,8 +176,8 @@ fn api_error(status: reqwest::StatusCode, body: &str) -> String {
     }
 }
 
-/// provider が受け取れる長さか。fm は送ってからコンテキスト超過で失敗するより、
-/// 何を減らせばよいかを先に伝える
+/// Whether the provider can accept this length. For fm, rather than failing on context overflow after
+/// sending, tell the user up front what to reduce
 fn fits_provider(
     provider: TabSummaryProvider,
     request: &str,
@@ -191,8 +196,8 @@ fn fits_provider(
     Ok(())
 }
 
-/// Ask AI のモデルの既定。anthropic は 1 行のコマンドでも質を取って opus (effort は low)、
-/// 他はタブ要約と同じ既定
+/// Default model for Ask AI. For anthropic, opus is used for quality even for a one-line command
+/// (with low effort); the others use the same default as tab summary
 fn default_model(provider: TabSummaryProvider) -> Option<&'static str> {
     match provider {
         TabSummaryProvider::Anthropic => Some(DEFAULT_AI_MODEL),
@@ -200,8 +205,8 @@ fn default_model(provider: TabSummaryProvider) -> Option<&'static str> {
     }
 }
 
-/// `shell_path` は CLI の provider をログインシェル越しに起動するために使う
-/// (`tab_summary::login_shell_wrapper`)。`shell` はモデルに伝えるシェルの名前。
+/// `shell_path` is used to start CLI providers through a login shell
+/// (`tab_summary::login_shell_wrapper`). `shell` is the shell name told to the model.
 pub async fn suggest_command(
     config: &Config,
     shell_path: &Path,
@@ -299,7 +304,7 @@ mod tests {
 
     #[test]
     fn multi_line_reply_is_not_typed_in() {
-        // 改行は Enter として pty に届き、確認の前に実行されてしまう
+        // A newline reaches the pty as Enter and would run before confirmation
         // Act
         let result = parse_reply("cd /tmp\nrm -rf build");
 

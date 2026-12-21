@@ -3,21 +3,21 @@ import type { Session } from "./terminal";
 
 // ── Ask AI (Cmd+I) ───────────────────────────────────────────────────────────
 //
-// やりたいことを書いて Enter を押すと、シェルコマンドを 1 行作ってバーに表示する。
-// もう一度 Enter を押すと、それをバーを開いたタブのプロンプトに貼り付ける。
-// **どちらの段階でも pty に Enter は送らない** — 実行するかはユーザーが見て決める。
-// 改行や制御文字を含む応答は Rust 側 (ai.rs の parse_reply) で弾いてある。
+// Type what you want to do and press Enter: it generates a one-line shell command and shows it in the bar.
+// Press Enter again to paste it at the prompt of the tab the bar was opened on.
+// **Neither step sends Enter to the pty** — the user looks at it and decides whether to run it.
+// Replies containing newlines or control characters are rejected on the Rust side (parse_reply in ai.rs).
 //
-// 貼り付ける前に一度見せるのは、貼り付け先がシェルのプロンプトとは限らないため。
-// 代替バッファでない (= vim 等の全画面アプリでない) ことしか確かめられず、対話中の
-// プログラムや代替画面を使わない設定の vim には、そのままキー入力として届く。
+// It is shown once before pasting because the paste target is not necessarily a shell prompt.
+// All we can check is that it is not the alternate buffer (= not a full-screen app such as vim); an
+// interactive program, or vim configured not to use the alternate screen, receives it as raw key input.
 //
-// 対象のタブと選択テキストはバーを開いた時点で決める。タブが切り替わったらバーを
-// 閉じる (`syncAiWithActiveTab`)。別のタブの選択を送ったり、見えていないタブへ
-// 貼り付けたりしないため。
+// The target tab and the selected text are fixed when the bar is opened. The bar is closed when the tab
+// switches (`syncAiWithActiveTab`), so we never send another tab's selection or paste into a tab that
+// is not visible.
 //
-// 設定の ai.enabled が false の時はバーを作らず、Cmd+I も何もしない。
-// 検索バーと同じくウインドウに 1 つで、状態はモジュール変数で持つ。
+// When ai.enabled in the config is false, the bar is not created and Cmd+I does nothing.
+// Like the search bar there is one per window, and its state is kept in module variables.
 
 type Suggestion = { kind: "command"; text: string } | { kind: "message"; text: string };
 
@@ -25,13 +25,13 @@ let bar: HTMLElement | undefined;
 let input: HTMLInputElement;
 let note: HTMLElement;
 let getActiveSession: () => Session | undefined;
-/** バーを開いたタブ。依頼の文脈も貼り付け先もこのタブ */
+/** The tab the bar was opened on. Both the request's context and the paste target are this tab */
 let target: Session | null = null;
-/** バーを開いた時の選択。依頼と一緒に送る (送ることはバーに表示する) */
+/** The selection when the bar was opened. Sent with the request (the bar shows that it will be sent) */
 let selection = "";
-/** 表示中の提案と、それを作った依頼文。依頼文を書き換えたら提案は捨てる */
+/** The suggestion being shown and the request text that produced it. Editing the request discards it */
 let proposal: { request: string; command: string } | null = null;
-/** 送信中の依頼の番号。閉じたり送り直したりした後に古い応答が届いても捨てる */
+/** Number of the request in flight. Late replies arriving after closing or resending are discarded */
 let requestSeq = 0;
 let busy = false;
 
@@ -77,7 +77,7 @@ export function isAiOpen(): boolean {
   return bar !== undefined && !bar.hidden;
 }
 
-/** バーを開く。開いた時点のタブと選択 (あれば) を、この依頼の対象にする */
+/** Open the bar. The tab and the selection (if any) at this moment become the target of the request */
 export function openAi(): void {
   if (!bar) {
     return;
@@ -111,7 +111,7 @@ export function closeAi(): void {
   getActiveSession()?.terminal.focus();
 }
 
-/** アクティブなタブが変わった時に呼ぶ。バーを開いたタブでなくなったら閉じる */
+/** Call when the active tab changes. Closes the bar if it is no longer on the tab it was opened on */
 export function syncAiWithActiveTab(): void {
   if (isAiOpen() && getActiveSession() !== target) {
     closeAi();
@@ -119,7 +119,7 @@ export function syncAiWithActiveTab(): void {
 }
 
 function handleKeydown(e: KeyboardEvent): void {
-  // IME の変換確定の Enter / Esc は依頼の操作ではない
+  // Enter / Esc that commit an IME conversion are not request actions
   if (e.isComposing) {
     return;
   }
@@ -176,7 +176,7 @@ function insertProposal(): void {
     return;
   }
   if (session !== getActiveSession()) {
-    // syncAiWithActiveTab で閉じているはずだが、見えていないタブには入れない
+    // syncAiWithActiveTab should have closed it already, but never type into a tab that is not visible
     closeAi();
     return;
   }
@@ -184,15 +184,15 @@ function insertProposal(): void {
     showNote("The shell in this tab has exited.", true);
     return;
   }
-  // vim / less 等の表示中に打ち込むと、そのアプリへのキー操作になる
+  // Typing while vim / less etc. is showing would become key presses for that app
   if (session.terminal.buffer.active.type === "alternate") {
     showNote("A full-screen program is running in this tab, so nothing was typed in.", true);
     return;
   }
-  // 貼り付けとして送る。シェルが bracketed paste を有効にしていれば、1 文字ずつの
-  // キー入力ではなく文字列として受け取るので、キーバインドに化けない。
-  // カーソル位置に入るだけで、入力途中の行は消さない (Ctrl+U 等で消すと、シェルの
-  // キーバインド次第で別の動きになる)
+  // Send it as a paste. If the shell has bracketed paste enabled, it receives a string rather than
+  // character-by-character key input, so it does not turn into key bindings.
+  // It is only inserted at the cursor and does not clear the line being typed (clearing with Ctrl+U etc.
+  // could do something else depending on the shell's key bindings)
   session.userInteracted = true;
   session.terminal.paste(proposal.command);
   input.value = "";

@@ -24,13 +24,13 @@ export interface AppConfig {
   shell_name: string;
   config_path: string;
   warning: string | null;
-  /** Ask AI (Cmd+I) を出すか (ai.ts) */
+  /** Whether to offer Ask AI (Cmd+I) (ai.ts) */
   ai_enabled: boolean;
-  /** タブ名と要約の自動生成 (tab-summary.ts) */
+  /** Automatic tab names and summaries (tab-summary.ts) */
   tab_summary: TabSummaryConfig;
   command_suggest: CommandSuggestConfig;
   agent_chat: AgentChatConfig;
-  /** ターミナル領域をペインに分割する境目 (pane-layout.ts の gridFor) */
+  /** Boundaries for splitting the terminal area into panes (gridFor in pane-layout.ts) */
   panes: { column_breakpoints: number[]; row_breakpoints: number[] };
   home_directory: string;
 }
@@ -40,28 +40,28 @@ export interface Session {
   context: TerminalContext;
   terminal: Terminal;
   fitAddon: FitAddon;
-  /** Cmd+F の検索。検索バー (search.ts) から使う */
+  /** Cmd+F search. Used from the search bar (search.ts) */
   search: SearchAddon;
-  /** URL の Cmd+クリックの登録。タブを閉じる時に解除する */
+  /** Registration for Cmd+clicking URLs. Removed when the tab is closed */
   links: IDisposable;
-  /** Mouse integration の ON / OFF の対象への登録 (mouse-integration.ts)。タブを閉じる時に解除する */
+  /** Registration as a Mouse integration ON / OFF target (mouse-integration.ts). Removed when the tab is closed */
   mouse: IDisposable;
   closeOnExit: boolean;
-  /** このタブで一度でもユーザーの入力を受けたか。終了時に閉じるかの判定に使う */
+  /** Whether this tab has ever received user input. Used to decide whether to close it on exit */
   userInteracted: boolean;
-  /** シェルの終了を処理済みか。終了の通知が 2 回届いても 1 回だけ扱う */
+  /** Whether the shell's exit has been handled. Handled only once even if the exit notice arrives twice */
   exited: boolean;
-  /** シェルが終了した時に呼ぶ。setSessionExitHandler で登録する */
+  /** Called when the shell exits. Registered with setSessionExitHandler */
   onExit?: () => void;
 }
 
 const DEFAULT_THEME: ITheme = {
-  // タブバーと同じ色。ウインドウ全体をこの色で塗って継ぎ目を無くす
+  // Same color as the tab bar. The whole window is painted this color so there is no seam
   background: "#111111",
   foreground: "#e6e6e6",
   cursor: "#ffffff",
   selectionBackground: "#3a4a6b",
-  // black は罫線やコメントに使われる。#111 の上で潰れない程度に浮かせる
+  // black is used for box-drawing lines and comments. Lifted just enough not to vanish on #111
   black: "#4d4d4d",
   red: "#ff5f5a",
   green: "#38e07b",
@@ -83,24 +83,24 @@ const DEFAULT_THEME: ITheme = {
 // ── State ────────────────────────────────────────────────────────────────────
 
 const sessions = new Map<number, Session>();
-/** create_terminal が id を返すより先に届いた出力の置き場 */
+/** Where output that arrives before create_terminal returns the id is kept */
 const pendingOutput = new Map<number, Uint8Array[]>();
-/** 同上。すぐ終了するコマンドだと、登録より先に終了が届く */
+/** Same as above. With a command that exits immediately, the exit arrives before registration */
 const pendingExit = new Set<number>();
 /**
- * 明示的に閉じたタブ。閉じた後にも pty の後始末で出力と終了イベントが届くので、
- * 「まだ登録されていない」と区別して捨てるために持つ。
- * 消さずに残す (id は再利用されないので、閉じたタブ 1 つにつき数値 1 個で済む)。
+ * Tabs that were closed explicitly. Output and exit events still arrive from the pty cleanup after closing,
+ * so they are kept to tell them apart from "not registered yet" and discard them.
+ * Never removed (ids are not reused, so each closed tab costs just one number).
  */
 const closedSessions = new Set<number>();
 let ptyEvents: Promise<void> | null = null;
 
 // ── Encoding ─────────────────────────────────────────────────────────────────
 //
-// pty との受け渡しは base64 で、中身は UTF-8 のバイト列。atob の結果を
-// そのまま write / btoa に渡すと「1 バイト = 1 文字」の binary string を
-// UTF-16 の文字列として扱うことになり、非 ASCII が壊れる (入力側は
-// U+00FF 超で btoa が例外を投げる)。必ずバイト列を経由すること。
+// Data to and from the pty is base64, and its contents are UTF-8 bytes. Passing the result of atob
+// straight to write / btoa treats a "1 byte = 1 character" binary string as a
+// UTF-16 string and breaks non-ASCII (on the input side, btoa throws for anything
+// above U+00FF). Always go through a byte array.
 
 function decodeBase64(encoded: string): Uint8Array {
   const binary = atob(encoded);
@@ -119,7 +119,7 @@ function encodeBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** xterm の onBinary が渡す「1 バイト = 1 文字」の文字列をバイト列に戻す */
+/** Turn the "1 byte = 1 character" string that xterm's onBinary passes back into bytes */
 function binaryStringToBytes(data: string): Uint8Array {
   const bytes = new Uint8Array(data.length);
   for (let i = 0; i < data.length; i++) {
@@ -134,7 +134,7 @@ export function loadConfig(): Promise<AppConfig> {
   return invoke<AppConfig>("get_config");
 }
 
-/** ターミナルを作れなかった時に、真っ白なウインドウではなく理由を出す */
+/** When the terminal could not be created, show the reason instead of a blank white window */
 export function showStartupError(container: HTMLElement, error: unknown): void {
   const box = document.createElement("pre");
   box.className = "startup-error";
@@ -142,14 +142,14 @@ export function showStartupError(container: HTMLElement, error: unknown): void {
   container.appendChild(box);
 }
 
-/** 実際に描画されるターミナルの背景色 */
+/** The terminal background color that is actually drawn */
 function terminalBackground(config: AppConfig): string {
   return config.theme.background ?? DEFAULT_THEME.background ?? "#111111";
 }
 
 /**
- * ウインドウ全体をターミナルと同じ色で塗る。fit の端数やスクロールバーの溝が
- * 別の色で浮かないようにするため。
+ * Paint the whole window the same color as the terminal, so fit's remainder and the scrollbar track
+ * do not stand out in a different color.
  */
 export function applyTerminalBackground(config: AppConfig): void {
   document.documentElement.style.setProperty(
@@ -166,16 +166,16 @@ export function setupPtyEvents(): Promise<void> {
 }
 
 async function registerPtyEvents(): Promise<void> {
-  // 受信対象をこの webview に限定する。素の listen() は target を Any で登録し、
-  // tauri 側は Any のリスナーには emit_to の絞り込みを無視して配送するため、
-  // もう一方のウインドウの出力まで届いて pendingOutput に溜まり続ける。
+  // Limit delivery to this webview. The bare listen() registers the target as Any, and
+  // tauri delivers to Any listeners ignoring emit_to's filtering, so output for
+  // the other window would also arrive and keep piling up in pendingOutput.
   const self = getCurrentWebviewWindow();
 
   await self.listen<{ tab_id: number; data: string }>("terminal-output", ({ payload }) => {
     const session = sessions.get(payload.tab_id);
     if (session) {
-      // pty の読み出し境界でマルチバイト文字が分断されるので、文字列では
-      // なくバイト列で渡す (xterm 内蔵の UTF-8 デコーダが跨いで処理する)。
+      // Multibyte characters are split at the pty's read boundaries, so pass bytes rather than
+      // strings (xterm's built-in UTF-8 decoder handles characters that span chunks).
       const bytes = decodeBase64(payload.data);
       session.context.feed(bytes);
       session.terminal.write(bytes);
@@ -207,8 +207,8 @@ async function registerPtyEvents(): Promise<void> {
 }
 
 /**
- * @param launch コマンドライン (`astragal -e`) から届いた要求の id。Rust 側が持っている
- *   コマンドと開始位置でシェルを起動する
+ * @param launch The id of a request from the command line (`astragal -e`). The shell is started with the
+ *   command and starting location that the Rust side holds
  */
 export async function startSession(
   element: HTMLElement,
@@ -225,11 +225,11 @@ export async function startSession(
     theme: { ...DEFAULT_THEME, ...config.theme } as ITheme,
     allowTransparency: true,
     smoothScrollDuration: 0,
-    // terminal.unicode は proposed API 扱いで、これが無いと getter が throw する
+    // terminal.unicode is treated as a proposed API; without this its getter throws
     allowProposedApi: true,
-    // Windows の pty は ConPTY。伝えておくと xterm が ConPTY 向けの補正を入れる
-    // (行を増やした時にスクロールバックから戻す、リフローを止める等)。buildNumber を
-    // 渡さないので、Windows 11 の新しい ConPTY でもリフローは止めたままになる (安全側)。
+    // The Windows pty is ConPTY. Telling xterm lets it apply ConPTY-specific adjustments
+    // (restoring from scrollback when rows are added, disabling reflow, etc.). buildNumber is
+    // not passed, so reflow stays disabled even on Windows 11's newer ConPTY (the safe side).
     ...(IS_WINDOWS ? { windowsPty: { backend: "conpty" as const } } : {}),
   });
 
@@ -247,11 +247,11 @@ export async function startSession(
   terminal.unicode.activeVersion = "11";
 
   terminal.open(element);
-  // open() の後でないと xterm がマウスイベントのリスナーを登録していない
+  // xterm has not registered its mouse event listeners until after open()
   const mouse = attachMouseIntegration(terminal);
 
-  // 失敗したら、ここまでに登録したものを外す。外さないと、表示されない端末がリンクの購読と
-  // マウス統合の対象に残り続ける
+  // On failure, remove what was registered so far. Otherwise a terminal that is never shown stays
+  // subscribed to links and registered for mouse integration
   const id = await invoke<number>("create_terminal", { launch: launch ?? null }).catch((e: unknown) => {
     links.dispose();
     mouse.dispose();
@@ -277,7 +277,7 @@ export async function startSession(
     pendingOutput.delete(id);
     queued.forEach((bytes) => { session.context.feed(bytes); terminal.write(bytes); });
   }
-  // 出力を流し切ってから終了を出す (順序が入れ替わらないように)
+  // Flush the output before reporting the exit (so the order is not swapped)
   if (pendingExit.delete(id)) {
     handleExit(session);
   }
@@ -285,8 +285,8 @@ export async function startSession(
   terminal.onData((data) => { session.context.input(); writeStdin(id, new TextEncoder().encode(data)); });
   terminal.onBinary((data) => writeStdin(id, binaryStringToBytes(data)));
 
-  // 「ユーザーが使ったタブか」を覚える。onData では代用できない。rc ファイルが投げる
-  // 端末問い合わせ (\x1b[6n 等) への自動応答でも発火してしまうため。
+  // Remember "whether the user used this tab". onData cannot stand in for this, because it also fires for
+  // automatic replies to terminal queries (\x1b[6n etc.) sent by rc files.
   terminal.onKey(() => {
     session.userInteracted = true;
   });
@@ -301,17 +301,17 @@ export async function startSession(
 }
 
 /**
- * シェルが終了した時の分岐。
+ * What to do when the shell exits.
  *
- * 一度も入力を受けていないタブは、close_on_exit が有効でも閉じない。shell.command /
- * shell.args の設定を誤るとシェルは起動して即終了するが、タブごと消すとシェルが出した
- * エラーも [Process exited] も残らず、空のウインドウだけになって GUI からは設定ミスを
- * 診断できない。判定を経過時間ではなく入力の有無にしているのは、初期化に時間のかかる
- * シェルが失敗した場合も拾うため。exit や Ctrl+D で閉じる動線は入力を伴うので、
- * この条件には掛からない。
+ * A tab that has never received input is not closed even if close_on_exit is enabled. If shell.command /
+ * shell.args is misconfigured, the shell starts and exits at once; removing the whole tab would leave
+ * neither the shell's error nor [Process exited], just an empty window, and the misconfiguration could not be
+ * diagnosed from the GUI. The check is on input rather than elapsed time so it also catches shells that
+ * take a long time to initialize and then fail. Closing with exit or Ctrl+D involves input, so
+ * it is not affected by this condition.
  */
 function handleExit(session: Session): void {
-  // Windows では子の終了待ちと pty の EOF の両方から届きうる (lib.rs の spawn_exit_waiter)
+  // On Windows it can arrive both from waiting for the child and from the pty's EOF (spawn_exit_waiter in lib.rs)
   if (session.exited) {
     return;
   }
@@ -324,8 +324,8 @@ function handleExit(session: Session): void {
 }
 
 function writeExitNotice(session: Session, keptOpen: boolean): void {
-  // 「入力を受けていないから残した」とは書かない。検知しているのは onKey と paste で、
-  // IME 変換やマウスレポートは onData にしか流れず、拾えていないため。
+  // Do not say "kept because it received no input". What is detected is onKey and paste;
+  // IME conversions and mouse reports only flow through onData and are not caught.
   const notice = keptOpen
     ? "[Process exited; keeping this tab open so the output stays readable]"
     : "[Process exited]";
@@ -333,11 +333,11 @@ function writeExitNotice(session: Session, keptOpen: boolean): void {
 }
 
 /**
- * シェルが終了した時の後始末を登録する。
+ * Register the cleanup for when the shell exits.
  *
- * 登録より先に終了が届くことはある (すぐ終わるコマンド) が、その時点ではまだ誰も入力
- * できていないので handleExit はタブを残す枝に入り、ここで拾い直す必要はない。
- * 閉じる条件を入力の有無以外に変えるなら、取りこぼしの回収がここに要る。
+ * The exit can arrive before registration (a command that ends immediately), but at that point nobody
+ * could have typed yet, so handleExit takes the branch that keeps the tab, and nothing needs to be picked up here.
+ * If the close condition is changed to something other than input, recovering missed exits is needed here.
  */
 export function setSessionExitHandler(session: Session, onExit: () => void): void {
   session.onExit = onExit;
@@ -354,12 +354,12 @@ export async function closeSession(session: Session): Promise<void> {
   await invoke("close_terminal", { tabId: session.id }).catch(console.error);
 }
 
-/** 再起動せずに反映する設定 (Rust の DisplayConfig)。Settings で保存すると届く */
+/** Settings applied without a restart (Rust's DisplayConfig). Arrives when Settings is saved */
 export type DisplayConfig = Pick<AppConfig, "font" | "theme" | "panes">;
 
 /**
- * 開いているターミナルにフォントとテーマを当て直す。フォントの大きさはタブごとの拡大縮小
- * (Cmd+= / Cmd+-) も設定の値に戻る。大きさが変わるので、呼んだ側で fit すること。
+ * Reapply the font and theme to open terminals. The per-tab font zoom (Cmd+= / Cmd+-) also returns
+ * to the configured value. The size changes, so the caller must fit.
  */
 export function applyAppearance(session: Session, config: AppConfig): void {
   const { options } = session.terminal;
@@ -368,7 +368,7 @@ export function applyAppearance(session: Session, config: AppConfig): void {
   options.theme = { ...DEFAULT_THEME, ...config.theme } as ITheme;
 }
 
-/** 表示サイズに合わせる。行数・桁数が変われば onResize 経由で pty も追従する */
+/** Fit to the displayed size. If rows or columns change, the pty follows via onResize */
 export function fitSession(session: Session): void {
   session.fitAddon.fit();
 }
@@ -384,16 +384,16 @@ export function writeConfigWarning(session: Session, config: AppConfig): void {
 }
 
 /**
- * インライン画像 (imgcat の iTerm2 Inline Image Protocol と SIXEL)。
+ * Inline images (iTerm2 Inline Image Protocol from imgcat, and SIXEL).
  *
- * 画像は xterm の描画とは別のキャンバスに重ねて描かれるので、レンダラー (既定の DOM) は
- * そのままでよい。addon は画像を RGBA で保持するため、上限はタブ 1 つあたり
- * storageLimit (MB) で、超えた分は古い順に捨てて代わりにプレースホルダーを出す。
- * 既定の 128 MB はタブが増えると効いてくるので下げている。
+ * Images are drawn on a canvas overlaid separately from xterm's rendering, so the renderer (the default DOM)
+ * can stay as is. The addon keeps images as RGBA, so the limit per tab is
+ * storageLimit (MB); beyond it the oldest are discarded and placeholders are shown instead.
+ * The default 128 MB starts to matter as tabs increase, so it is lowered.
  *
- * enableSizeReports (既定 ON) は CSI 14 / 16 / 18 t への応答で、ウインドウとセルのピクセル
- * サイズを画像を出す側に返す。imgcat は使わないが、端末に合わせて縮めてから出すツールの
- * ために既定のままにしている。
+ * enableSizeReports (on by default) answers CSI 14 / 16 / 18 t, returning the window and cell pixel
+ * sizes to whatever outputs images. imgcat does not use it, but it is left at the default for tools
+ * that shrink images to fit the terminal before outputting them.
  */
 function createImageAddon(): ImageAddon {
   return new ImageAddon({

@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import ts from 'typescript';
 import vm from 'node:vm';
 
-// エンジン (vendor/beckwell-ai-chat) は TS のまま読む (node --experimental-strip-types)
+// Load the engine (vendor/beckwell-ai-chat) as TS (node --experimental-strip-types)
 const { createProtocol } = await import('../src/chat/agents.ts');
 function setup(agent) {
   const requests = [], directories = [], errors = [], usages = [];

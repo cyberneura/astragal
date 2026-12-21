@@ -12,8 +12,8 @@ This is a public repository, so **the README, UI strings, error messages and war
 It is the development notes for agents, and developer documentation in the public repositories
 is kept in English as well.
 
-Code comments are still in Japanese at the moment. cyberneura's other public repositories
-(runandlog / j-menu) have their comments in English too, so there is room to align them eventually.
+Code comments, test names and scripts are in English too (CYBERNEURA-DEV-1608 translated the last Japanese ones).
+Japanese stays only where it is data: test inputs for CJK width, full-width text and the like.
 
 ## Layout
 

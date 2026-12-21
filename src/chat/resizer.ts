@@ -1,18 +1,18 @@
-// チャットペインとターミナルの境界線のドラッグ (main ウインドウだけ)。
+// Dragging the divider between the chat pane and the terminal (main window only).
 //
-// チャットの幅は論理ポイントで持ち、localStorage に残す (次に開いた時も同じ幅)。開く時はウインドウを
-// その幅だけ広げ、閉じる時は広げた分だけ戻す (chat_window.rs) ので、開閉でターミナルの幅は
-// 変わらない。ドラッグはウインドウの中での配分だけを変える。
+// The chat width is kept in logical points and stored in localStorage (same width next time). Opening widens
+// the window by that width and closing shrinks it back by the same amount (chat_window.rs), so opening and
+// closing does not change the terminal width. Dragging only changes the split within the window.
 
 const STORAGE_KEY = "astragal.chat.width";
-/** これより狭いとヘッダーの操作部品が収まらない */
+/** Narrower than this and the header controls do not fit */
 export const MIN_CHAT_WIDTH = 280;
-/** ターミナル側に残す最小の幅 */
+/** Minimum width left for the terminal */
 export const MIN_TERMINAL_WIDTH = 200;
 
 /**
- * 境界線をポインタの位置へ動かした時のチャットの幅。両側の最小幅に収める
- * (ウインドウが両方の最小幅の合計より狭い時はターミナル側を優先して削る)。
+ * Chat width when the divider is moved to the pointer position, clamped to both minimum widths
+ * (when the window is narrower than the two minimums combined, the terminal side is cut first).
  */
 export function chatWidthAt(pointerX: number, workspaceLeft: number, workspaceWidth: number): number {
   const width = workspaceLeft + workspaceWidth - pointerX;
@@ -21,8 +21,8 @@ export function chatWidthAt(pointerX: number, workspaceLeft: number, workspaceWi
 }
 
 /**
- * 開く時のチャットの幅。保存した幅が無ければ (初回)、ターミナルの半分 (開いた後の比率が
- * ターミナル 2 : チャット 1 になる。以前の固定比率と同じ)。
+ * Chat width when opening. Without a saved width (first time), half the terminal (the ratio after opening
+ * becomes terminal 2 : chat 1, the same as the old fixed ratio).
  */
 export function initialChatWidth(stored: string | null, terminalWidth: number): number {
   const saved = Number(stored);
@@ -40,12 +40,12 @@ export function storedChatWidth(): string | null {
   }
 }
 
-/** #workspace の CSS 変数に幅を書く。styles は pane.css の --chat-width */
+/** Write the width to a CSS variable on #workspace. Styled by --chat-width in pane.css */
 export function applyChatWidth(workspace: HTMLElement, width: number): void {
   workspace.style.setProperty("--chat-width", `${width}px`);
 }
 
-/** 境界線の要素を作って、チャットペインの直前に置く */
+/** Create the divider element and place it right before the chat pane */
 export function attachChatResizer(workspace: HTMLElement, pane: HTMLElement): HTMLElement {
   const handle = document.createElement("div");
   handle.className = "chat-resizer";
@@ -73,13 +73,14 @@ export function attachChatResizer(workspace: HTMLElement, pane: HTMLElement): HT
       try {
         localStorage.setItem(STORAGE_KEY, String(Math.round(pane.getBoundingClientRect().width)));
       } catch {
-        // 保存できなくても、このウインドウの間はドラッグした幅のまま使える
+        // Even if saving fails, the dragged width is kept for the life of this window
       }
     };
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", end);
     handle.addEventListener("pointercancel", end);
-    // capture は pointerup / pointercancel 無しで外れることがある。残すと pointer-events: none が解けない
+    // Capture can be released without pointerup / pointercancel. Without this the
+    // chat-resizing class would stay, and its pointer-events: none would never be undone
     handle.addEventListener("lostpointercapture", end);
   });
   return handle;

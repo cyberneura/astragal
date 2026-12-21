@@ -1,20 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { IDisposable, Terminal } from "xterm";
 
-// ── タブ名と要約の自動生成 (tab_summary.enabled) ───────────────────────────────
+// ── Automatic tab names and summaries (tab_summary.enabled) ───────────────────────
 //
-// 出力のあったタブの末尾の行を Rust (tab_summary.rs) に渡し、LLM に名前と要約を
-// 作らせる。名前はタブのラベルに、要約はツールチップかタブバーの下の 2 行に出す
-// (tab_summary.display)。
+// Pass the last lines of a tab that had output to Rust (tab_summary.rs) and have the LLM produce a
+// name and a summary. The name goes on the tab label; the summary in the tooltip or the two lines below the tab bar
+// (tab_summary.display).
 //
-// - 送るのは「出力が止まってから IDLE_MS 経った」タブだけ。出力が流れ続けている間に
-//   送っても、すぐ古くなる上に CLI の起動が積み上がる
-// - 同じタブは interval_seconds に 1 回まで。前回と同じテキストなら送らない
-// - 生成はこのウインドウで同時に 1 つだけ。CLI の provider は 1 回で数秒〜数十秒かかり、
-//   タブの数だけ並べて起動すると重くなる (main と small の間は Rust の CLI_LOCK で直列化する)
-// - 名前の幅と他のタブとの重複は Rust 側で揃える (他のタブの今の名前を一緒に渡す)
+// - Only tabs where "IDLE_MS has passed since output stopped" are sent. Sending while output keeps
+//   flowing would be stale at once, and CLI launches would pile up
+// - At most once per interval_seconds for the same tab. The same text as last time is not sent
+// - Only one generation at a time in this window. A CLI provider takes from a few to tens of seconds per call,
+//   and launching one per tab side by side gets heavy (between main and small, Rust's CLI_LOCK serializes them)
+// - Name width and duplicates with other tabs are normalized on the Rust side (the other tabs' current
+//   names are passed along)
 //
-// 設定が無効なら何もしない (イベントの購読もしない)。
+// If the setting is disabled, nothing is done (not even subscribing to events).
 
 export interface TabSummaryConfig {
   enabled: boolean;
@@ -22,13 +23,13 @@ export interface TabSummaryConfig {
   interval_seconds: number;
 }
 
-/** tabs.ts が持つタブのうち、ここで使うもの */
+/** The parts of the tabs held by tabs.ts that are used here */
 export interface SummaryTarget {
   id: number;
   terminal: Terminal;
-  /** 今タブに出ている名前 */
+  /** The name currently shown on the tab */
   title: () => string;
-  /** 生成した名前と要約を反映する */
+  /** Apply the generated name and summary */
   apply: (title: string, summary: string) => void;
 }
 
@@ -40,24 +41,24 @@ interface TabSummary {
 interface TrackedTab {
   target: SummaryTarget;
   writes: IDisposable;
-  /** 前回送ってから出力があったか */
+  /** Whether there has been output since the last send */
   dirty: boolean;
-  /** 前回送った時刻 (ms)。0 は未送信 */
+  /** Time of the last send (ms). 0 means never sent */
   lastRun: number;
-  /** 前回送ったテキスト。変わっていなければ送らない */
+  /** The text sent last time. Not sent again if unchanged */
   lastContent: string;
   summary: string;
   timer: number | undefined;
 }
 
-/** 出力が止まってから送るまでの待ち時間 */
+/** Wait time after output stops before sending */
 const IDLE_MS = 5_000;
-/** 送る行数 (通常バッファの末尾から) */
+/** Number of lines sent (from the end of the normal buffer) */
 const CONTENT_LINES = 120;
 
 let config: TabSummaryConfig | undefined;
 const tracked = new Map<number, TrackedTab>();
-/** 生成待ちのタブ id (古い順) */
+/** Tab ids waiting for generation (oldest first) */
 const queue: number[] = [];
 let running = false;
 let bar: HTMLElement | undefined;
@@ -68,7 +69,7 @@ export function isTabSummaryEnabled(): boolean {
 }
 
 /**
- * @param barAfter display が bar の時、要約の行をこの要素 (タブバー) の直後に置く
+ * @param barAfter When display is bar, place the summary row right after this element (the tab bar)
  */
 export function initTabSummary(
   settings: TabSummaryConfig,
@@ -81,7 +82,7 @@ export function initTabSummary(
   config = settings;
   getActiveId = activeId;
   if (settings.display === "bar" && barAfter) {
-    // 要約の有無で高さが変わるとターミナルの行数が動くので、行は常に置いておく
+    // The terminal's row count would move if the height changed with the summary's presence, so the row is always kept
     bar = document.createElement("div");
     bar.id = "tab-summary-bar";
     bar.setAttribute("aria-live", "polite");
@@ -90,7 +91,7 @@ export function initTabSummary(
   }
 }
 
-/** タブを追跡し始める。出力が止まったら生成を予約する */
+/** Start tracking a tab. Schedules generation once output stops */
 export function trackTab(target: SummaryTarget): void {
   if (!config) {
     return;
@@ -121,7 +122,7 @@ export function untrackTab(id: number): void {
   }
 }
 
-/** アクティブなタブが変わった時に呼ぶ。バーの表示をそのタブの要約にする */
+/** Call when the active tab changes. Makes the bar show that tab's summary */
 export function syncTabSummaryWithActiveTab(): void {
   if (!bar) {
     return;
@@ -132,7 +133,7 @@ export function syncTabSummaryWithActiveTab(): void {
 
 function markDirty(tab: TrackedTab): void {
   tab.dirty = true;
-  // 待ち行列に入った後に出力が再開したら、また止まるまで待ち直す
+  // If output resumes after entering the wait queue, wait again until it stops
   const index = queue.indexOf(tab.target.id);
   if (index !== -1) {
     queue.splice(index, 1);
@@ -151,7 +152,7 @@ function onIdle(tab: TrackedTab): void {
   }
   const wait = tab.lastRun + config.interval_seconds * 1000 - Date.now();
   if (wait > 0) {
-    // 間隔が空くまで待つ。その間の出力は dirty のまま残り、待った後にまとめて送る
+    // Wait until the interval has passed. Output in the meantime stays dirty and is sent together afterwards
     schedule(tab, wait);
     return;
   }
@@ -191,7 +192,7 @@ async function generate(tab: TrackedTab): Promise<void> {
     .map((other) => other.target.title());
   try {
     const result = await invoke<TabSummary>("tab_summary_generate", { content, otherTitles });
-    // 待っている間にタブが閉じられていたら捨てる
+    // Discard if the tab was closed while waiting
     if (tracked.get(tab.target.id) !== tab) {
       return;
     }
@@ -201,9 +202,10 @@ async function generate(tab: TrackedTab): Promise<void> {
     if (tracked.get(tab.target.id) !== tab) {
       return;
     }
-    // 同じ中身でも次の出力の後に送り直す (ログインし直した・設定を直した後に、失敗の表示が残り続けないように)
+    // Resend after the next output even with the same content (so a failure message does not linger
+    // after logging in again or fixing the config)
     tab.lastContent = "";
-    // 名前は変えずに、失敗した理由を要約の場所に出す (CLI が見つからない等に気付けるように)
+    // Keep the name, and show the reason for the failure in the summary area (so a missing CLI and the like is noticed)
     console.error("astragal: could not summarize the tab", error);
     tab.summary = `Could not summarize this tab: ${String(error)}`;
     tab.target.apply(tab.target.title(), tab.summary);
@@ -214,8 +216,8 @@ async function generate(tab: TrackedTab): Promise<void> {
 }
 
 /**
- * 通常バッファの末尾 CONTENT_LINES 行。vim 等の全画面アプリの表示中でも、
- * その前にシェルで打った内容のほうがタブの用途をよく表すので通常バッファを読む。
+ * The last CONTENT_LINES lines of the normal buffer. Even while a full-screen app such as vim is shown,
+ * what was typed in the shell before it says more about what the tab is for, so the normal buffer is read.
  */
 function recentText(terminal: Terminal): string {
   const buffer = terminal.buffer.normal;
@@ -236,6 +238,6 @@ function showInBar(summary: string): void {
   text.textContent = summary || "No summary yet";
   bar.replaceChildren(text);
   bar.classList.toggle("empty", summary === "");
-  // 2 行に収まらない分はツールチップで読む
+  // Whatever does not fit in the two lines is read in the tooltip
   bar.title = summary;
 }

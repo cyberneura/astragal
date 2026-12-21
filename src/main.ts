@@ -21,10 +21,10 @@ window.addEventListener("load", async () => {
       },
       config,
     );
-    // ↓ のコマンド提案は main だけ (OSC 133 の境界を入れるのは main の zsh だけ)
+    // The ↓ command suggestion is main only (only the main zsh emits OSC 133 boundaries)
     initCommandSuggest(terminalsContainer, config.command_suggest, config.agent_chat.blacklist, getActiveSession);
-    // タブより先に状態を読む必要は無い (後から届いた状態は開いているタブ全部に反映する)。
-    // 失敗してもタブとチャットは動かしたいので、待たずに続ける
+    // No need to read the state before the tabs (a state that arrives later is applied to every open tab).
+    // The tabs and the chat should work even if this fails, so continue without waiting
     initMouseIntegration(document.getElementById("mouse-toggle") as HTMLButtonElement).catch(console.error);
     await initAgentChat(config, getActiveSession);
   } catch (e) {

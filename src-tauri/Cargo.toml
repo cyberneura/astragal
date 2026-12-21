@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Astragal - A compact, lightweight terminal app for macOS and Windows"
 authors = ["Cyberneura"]
 license = "MIT"
-# crates.io には出さない。cargo-about が自分自身を一覧に載せないための印でもある (about.toml の private)
+# Not published to crates.io. This is also what keeps cargo-about from listing the crate itself
+# (`private` in about.toml)
 publish = false
 edition = "2021"
 
@@ -19,7 +20,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-# objc_exception.rs の Objective-C (macOS のみビルドする)
+# The Objective-C of objc_exception.rs (built on macOS only)
 cc = "1"
 
 [dependencies]
@@ -37,7 +38,8 @@ shlex = "1"
 dirs = "6"
 auto-launch = "0.5"
 tauri-plugin-dialog = "2"
-# Ask AI (ai.rs)。tauri が既に引いている版に合わせ、TLS は OS のもの (macOS は Security.framework、Windows は SChannel) を使う
+# Ask AI (ai.rs). Matches the version tauri already pulls in, and uses the OS's TLS
+# (Security.framework on macOS, SChannel on Windows)
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -48,7 +50,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 block2 = { version = "0.6.2", default-features = false, features = ["std"] }
 
-# ドロップしたファイルを scp で送る時に、前面の ssh の argv を読む (remote_drop.rs。macOS は sysctl)
+# Reads the argv of the foreground ssh when sending dropped files with scp (remote_drop.rs; sysctl on macOS)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

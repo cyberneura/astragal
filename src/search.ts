@@ -6,35 +6,35 @@ import type { Session } from "./terminal";
 
 // ── Terminal Search (Cmd+F) ──────────────────────────────────────────────────
 //
-// ウインドウに検索バーを 1 つだけ置き、アクティブなタブのターミナルを検索する。
-// タブを切り替えると、前のタブの強調を消して新しいタブで同じ語を検索し直す。
-// ウインドウごとに別の JS コンテキストで動くので、状態はモジュール変数で持つ。
+// One search bar per window, searching the active tab's terminal.
+// Switching tabs clears the highlights of the previous tab and searches the new tab for the same term.
+// Each window runs in its own JS context, so the state is kept in module variables.
 
 /**
- * 強調の上限。これを超えると件数は「上限+」としか言えない (resultIndex が -1 で届く)。
+ * Highlight limit. Beyond it the count can only be shown as "limit+" (resultIndex arrives as -1).
  */
 const HIGHLIGHT_LIMIT = 1000;
 
-/** 色は #RRGGBB でなければならない (addon の制約) */
+/** Colors must be #RRGGBB (an addon restriction) */
 const SEARCH_OPTIONS: ISearchOptions = {
   decorations: {
     matchBackground: "#5a4a14",
     activeMatchBackground: "#c77d00",
-    // オーバービュールーラーは使っていない (overviewRulerWidth 未設定) が、型の上で必須
+    // The overview ruler is not used (overviewRulerWidth is not set), but the type requires this
     matchOverviewRuler: "#ffd23f",
     activeMatchColorOverviewRuler: "#ff9f0a",
   },
 };
 
 /**
- * ターミナルに検索の addon を載せる。
+ * Load the search addon onto a terminal.
  *
- * xterm-addon-search 0.13 は各行のテキストを最大 15 秒キャッシュし、捨てるのはカーソルが
- * 動いた時 (onCursorMove) とリサイズの時だけ。コマンドの出力の後にプロンプトが前と同じ
- * 位置 (最下行の同じ桁) へ戻ると、出力が増えたのにカーソルは「動いていない」ので、
- * キャッシュが古いまま残り、新しい出力が検索に掛からない (実測で確認した)。
- * 書き込みのたびに捨てる。非公開のメソッドなので、無ければ何もしない
- * (xterm-addon-search は deprecated で 0.13.0 が最後。@xterm/addon-search へ移る時に見直す)。
+ * xterm-addon-search 0.13 caches each line's text for up to 15 seconds and discards it only when the
+ * cursor moves (onCursorMove) or on resize. When the prompt returns to the same position as before
+ * after a command's output (the same column on the bottom row), the output grew but the cursor "did not move",
+ * so the stale cache remains and new output is not found by the search (confirmed by measurement).
+ * Discard it on every write. It is a private method, so do nothing if it is absent
+ * (xterm-addon-search is deprecated and 0.13.0 is the last version. Revisit when moving to @xterm/addon-search).
  */
 export function createSearchAddon(terminal: Terminal): SearchAddon {
   const search = new SearchAddon({ highlightLimit: HIGHLIGHT_LIMIT });
@@ -52,9 +52,9 @@ let bar: HTMLElement;
 let input: HTMLInputElement;
 let count: HTMLElement;
 let getActiveSession: () => Session | undefined;
-/** 強調を載せているセッション。タブを切り替えた時に、こちらの強調を消す */
+/** The session carrying the highlights. Its highlights are cleared on tab switch */
 let searchedSession: Session | null = null;
-/** 件数の購読を済ませたセッション。1 セッションにつき 1 回だけ購読する */
+/** Sessions whose count is already subscribed. Subscribe only once per session */
 const subscribed = new WeakSet<Session>();
 
 function button(label: string, title: string, onClick: () => void): HTMLButtonElement {
@@ -64,7 +64,7 @@ function button(label: string, title: string, onClick: () => void): HTMLButtonEl
   el.textContent = label;
   el.title = title;
   el.setAttribute("aria-label", title);
-  // 押してもフォーカスを入力欄から奪わない。奪うと Enter / Esc が効かなくなる
+  // Do not take focus away from the input on press. If it did, Enter / Esc would stop working
   el.addEventListener("mousedown", (e) => e.preventDefault());
   el.addEventListener("click", onClick);
   return el;
@@ -103,7 +103,7 @@ export function initSearch(container: HTMLElement, activeSession: () => Session 
 }
 
 function handleInputKeydown(e: KeyboardEvent): void {
-  // IME の変換確定の Enter / Esc は検索の操作ではない
+  // Enter / Esc that commit an IME conversion are not search actions
   if (e.isComposing) {
     return;
   }
@@ -121,10 +121,10 @@ export function isSearchOpen(): boolean {
 }
 
 /**
- * 検索バーを開いて入力欄にフォーカスする。既に開いていれば入力欄を選択し直す
- * (もう一度 Cmd+F を押せばそのまま次の語を打てる)。
+ * Open the search bar and focus the input. If already open, reselect the input
+ * (so pressing Cmd+F again lets you type the next term right away).
  *
- * 閉じた状態から開く時、ターミナルに 1 行の選択があればそれを検索語にする。
+ * When opening from the closed state, a one-line selection in the terminal becomes the search term.
  */
 export function openSearch(): void {
   if (!bar) {
@@ -143,10 +143,10 @@ export function openSearch(): void {
 }
 
 /**
- * 検索バーを閉じ、強調を消してターミナルへフォーカスを戻す。
+ * Close the search bar, clear the highlights and return focus to the terminal.
  *
- * 今の一致の選択はあえて残す。見つけた箇所をそのまま Cmd+C でコピーできるように
- * するためで、ターミナル (iTerm2 / VSCode) の検索と同じ動き。
+ * The current match's selection is deliberately kept, so the found text can be copied with Cmd+C
+ * right away; this matches the search in other terminals (iTerm2 / VSCode).
  */
 export function closeSearch(): void {
   if (!bar || bar.hidden) {
@@ -159,8 +159,8 @@ export function closeSearch(): void {
 }
 
 /**
- * 次 (1) / 前 (-1) の一致へ移る。検索バーが閉じていても、前回の検索語が残っていれば
- * バーを開いて検索する (Cmd+G の動き)。
+ * Move to the next (1) / previous (-1) match. Even if the search bar is closed, if the previous search
+ * term remains, open the bar and search (the Cmd+G behavior).
  */
 export function findInTerminal(direction: 1 | -1): void {
   if (!bar || !input.value) {
@@ -173,8 +173,8 @@ export function findInTerminal(direction: 1 | -1): void {
 }
 
 /**
- * アクティブなタブが変わった時に呼ぶ。前のタブの強調を消し、検索バーが開いていれば
- * 新しいタブで同じ語を検索し直す。
+ * Call when the active tab changes. Clears the previous tab's highlights and, if the search bar is open,
+ * searches the new tab for the same term.
  */
 export function syncSearchWithActiveTab(): void {
   if (!bar) {
@@ -200,15 +200,15 @@ function clearSearchedSession(): void {
 }
 
 /**
- * アクティブなタブのバッファをクリアした後に呼ぶ (Cmd+K)。
+ * Call after clearing the active tab's buffer (Cmd+K).
  *
- * `terminal.clear()` は書き込みでもカーソル移動でもないので、addon は行テキストの
- * キャッシュを捨てず、一致の件数も検索し直さない。消えた行の内容で次の Cmd+G が
- * 動かないようキャッシュを捨て、検索バーが開いていれば今のバッファで数え直す。
+ * `terminal.clear()` is neither a write nor a cursor move, so the addon does not discard the line text
+ * cache and does not recount the matches either. Discard the cache so the next Cmd+G does not act on
+ * the contents of cleared lines, and recount on the current buffer if the search bar is open.
  *
- * 数え直しの前に `clearDecorations()` で検索語のキャッシュも捨てる。addon は検索語が
- * 前回と同じなら全一致の再計算を省き、手元の強調の数をそのまま件数として返すので、
- * 捨てずに検索し直すと消えた行の件数が残る (Codex 指摘)。
+ * Before recounting, `clearDecorations()` also discards the search-term cache. When the term is the
+ * same as last time, the addon skips recomputing all matches and returns the number of highlights it has,
+ * so searching again without discarding it would keep the count of cleared lines (pointed out by Codex).
  */
 export function syncSearchAfterClear(): void {
   if (!bar) {
@@ -226,8 +226,8 @@ export function syncSearchAfterClear(): void {
 }
 
 /**
- * @param incremental 入力のたびの検索。今の一致が語に合い続ける限りそこに留まる
- * @param direction 1 で下 (新しい出力) へ、-1 で上 (古い出力) へ
+ * @param incremental Search on every keystroke. Stays on the current match as long as it still matches the term
+ * @param direction 1 goes down (newer output), -1 goes up (older output)
  */
 function runSearch(incremental: boolean, direction: 1 | -1 = 1): void {
   const session = getActiveSession();
@@ -239,7 +239,7 @@ function runSearch(incremental: boolean, direction: 1 | -1 = 1): void {
 
   const term = input.value;
   if (!term) {
-    // addon は空の語で呼ぶと強調と選択を消すだけで、件数のイベントは送らない
+    // Called with an empty term, the addon only clears highlights and selection and sends no count event
     session.search.clearDecorations();
     session.terminal.clearSelection();
     showCount(session, -1, 0, false);
@@ -258,15 +258,15 @@ function subscribeResults(session: Session): void {
     return;
   }
   subscribed.add(session);
-  // 出力が増えると addon が自分で検索し直してイベントを送ってくるので、件数は
-  // こちらから数え直さずにイベントだけで更新する
+  // When output grows, the addon searches again by itself and sends an event, so the count is
+  // updated from the events alone, without recounting from here
   session.search.onDidChangeResults(({ resultIndex, resultCount }) => {
     showCount(session, resultIndex, resultCount, true);
   });
 }
 
 function showCount(session: Session, index: number, total: number, searched: boolean): void {
-  // 裏のタブの addon から遅れて届いた件数で、表の表示を上書きしない
+  // Do not overwrite the visible display with a count that arrives late from a background tab's addon
   if (session !== getActiveSession() || bar.hidden) {
     return;
   }

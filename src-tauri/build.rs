@@ -3,12 +3,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn main() {
     emit_build_time();
 
-    // panic.log に書く版 (`crash_log.rs`)。version の正本は tauri.conf.json で、Cargo.toml の version は上げていない
+    // The version written to panic.log (`crash_log.rs`). The source of truth for the version is
+    // tauri.conf.json; the version in Cargo.toml is not bumped
     println!("cargo:rerun-if-changed=tauri.conf.json");
     println!("cargo:rustc-env=ASTRAGAL_VERSION={}", app_version());
 
-    // `objc_exception.rs` が呼ぶ。target は build script の実行環境ではなく
-    // ビルド対象で判定する (universal ビルドは aarch64 / x86_64 をそれぞれ作る)
+    // Called by `objc_exception.rs`. The target is decided by what is being built, not by the
+    // environment the build script runs in (a universal build builds aarch64 and x86_64 separately)
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/macos/exception_guard.m");
         cc::Build::new()
@@ -48,7 +49,7 @@ fn emit_build_time() {
     }
 }
 
-// tauri.conf.json のトップレベルの "version" (build-dependencies に JSON のパーサーを足さずに読む)
+// The top-level "version" of tauri.conf.json (read without adding a JSON parser to build-dependencies)
 fn app_version() -> String {
     let config = std::fs::read_to_string("tauri.conf.json").expect("tauri.conf.json is readable");
     config

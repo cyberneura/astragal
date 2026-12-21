@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""`.icns` に入っている解像度を一覧し、抜けがあれば失敗する。
+"""List the resolutions in an `.icns`, and fail if any are missing.
 
-アプリアイコンが「低解像度に見える」時、原因がこちらの資産なのか受け取り側なのかを
-先に切り分けるための道具。標準ライブラリだけで動く。
+A tool for first telling whether an app icon that "looks low resolution" is caused by our
+assets or by the receiving side. It runs with the standard library only.
 
     python3 resources/app-icons/inspect_icns.py [path/to/icon.icns]
 
-macOS が引く解像度をすべて持っていれば 0、足りなければ 1 を返す。
+Returns 0 if it has every resolution macOS looks up, and 1 if any are missing.
 """
 
 import struct
@@ -15,7 +15,7 @@ from pathlib import Path
 
 DEFAULT = Path(__file__).resolve().parents[2] / "src-tauri" / "icons" / "icon.icns"
 
-# OSType -> (このスロットが表す実ピクセル数, 説明)。
+# OSType -> (the actual pixel count this slot represents, description).
 SLOTS = {
     "is32": (16, "16x16 legacy RGB"),
     "il32": (32, "32x32 legacy RGB"),
@@ -35,36 +35,37 @@ SLOTS = {
     "ic13": (256, "128x128@2x"),
     "ic14": (512, "256x256@2x"),
 }
-# 圧縮された RGB / ARGB で入る型。寸法をヘッダに持たないので、中身からは確かめられず
-# 型が名乗るサイズを信じるしかない。これ以外の型は PNG か JPEG 2000 で入る。
+# Types stored as compressed RGB / ARGB. They have no dimensions in a header, so the content
+# cannot confirm them and the size the type claims has to be trusted. Other types hold PNG or JPEG 2000.
 HEADERLESS = {"is32", "il32", "ih32", "it32", "ic04", "ic05"}
-# 画像ではない補助チャンクなので、解像度の集計からは外す。
+# Auxiliary chunks that are not images, so they are left out of the resolution tally.
 NON_IMAGE = {"s8mk", "l8mk", "h8mk", "t8mk", "TOC ", "icnV", "info", "name", "sbtp", "slct"}
 
-# macOS が実際に引くサイズ。ここに抜けがあるとその大きさで表示された時に
-# 拡大されてボケる。
+# The sizes macOS actually looks up. If one is missing, the icon is enlarged and blurry
+# when shown at that size.
 REQUIRED = (16, 32, 64, 128, 256, 512)
 
-# あると良いが、無くても落とさないサイズ。Finder の最大表示と Dock の拡大が
-# 引く大きさだが、**512 のマスターしか無いアプリでは作りようがない** ——
-# 拡大して埋めても解像度は増えず、512 を使う macOS の既定の方が正直なため
-# (2026-09-07、CYBERNEURA-DEV-686 の指示)。
+# Sizes that are nice to have but do not fail when missing. Finder's largest view and the Dock's
+# magnification look them up, but **an app that only has a 512 master cannot make them** —
+# filling them by enlarging adds no resolution, and macOS's default of using 512 is more honest
+# (2026-09-07, as instructed in CYBERNEURA-DEV-686).
 OPTIONAL = (1024,)
 
 
 def read_entries(data, path):
-    """(OSType, 中身) を先頭から順に返す。壊れていれば SystemExit で止まる。"""
+    """Yield (OSType, content) from the start in order. Stops with SystemExit if broken."""
     if data[:4] != b"icns":
         raise SystemExit(f"{path}: not an icns file")
     declared = struct.unpack(">I", data[4:8])[0]
-    # ヘッダの宣言長がファイル長と食い違うファイルは、どこまでが本物か決められない。
+    # If the length declared in the header disagrees with the file length, there is no telling
+    # how much is genuine.
     if declared != len(data):
         raise SystemExit(
             f"{path}: header says {declared} bytes but the file is {len(data)}"
         )
     offset = 8
     while offset < declared:
-        # 端数が残るのは切り詰められている時。黙って読み飛ばすと抜けを見逃す。
+        # Leftover bytes mean the file was truncated. Silently skipping them would miss gaps.
         if offset + 8 > declared:
             raise SystemExit(f"{path}: {declared - offset} trailing bytes at {offset}")
         ostype = data[offset : offset + 4].decode("latin1")
@@ -76,15 +77,15 @@ def read_entries(data, path):
 
 
 def png_size(body):
-    # IHDR の幅・高さは 16..24 バイト目。マジックだけ見て切り詰められたファイルを
-    # unpack に渡すと例外になるので、長さも確かめてから読む。
+    # IHDR's width and height are bytes 16..24. Passing a truncated file to unpack after checking
+    # only the magic raises an exception, so check the length too before reading.
     if len(body) < 24 or body[:8] != b"\x89PNG\r\n\x1a\n":
         return None
     return struct.unpack(">II", body[16:24])
 
 
 def _jp2_boxes(data):
-    """JP2 のボックス列を (型, 中身) で返す。長さ 0 / 1 は末尾までの意味。"""
+    """Yield the JP2 boxes as (type, content). A length of 0 / 1 means "to the end"."""
     offset = 0
     while offset + 8 <= len(data):
         length = struct.unpack(">I", data[offset : offset + 4])[0]
@@ -92,7 +93,7 @@ def _jp2_boxes(data):
         if length == 0:
             length = len(data) - offset
         elif length == 1:
-            # 64bit 長。アイコン程度の大きさでは出てこないので追わない。
+            # A 64-bit length. It does not occur at icon sizes, so it is not followed.
             return
         if length < 8 or offset + length > len(data):
             return
@@ -101,18 +102,18 @@ def _jp2_boxes(data):
 
 
 def jp2_size(body):
-    """JPEG 2000 の寸法。icns の現代的なスロットは PNG か JPEG 2000 で入る。"""
+    """The dimensions of a JPEG 2000. Modern icns slots hold PNG or JPEG 2000."""
     if body[:12] == b"\x00\x00\x00\x0cjP  \r\n\x87\n":
         for boxtype, content in _jp2_boxes(body):
             if boxtype != b"jp2h":
                 continue
             for subtype, subcontent in _jp2_boxes(content):
-                # ihdr は高さが先。PNG と順番が逆なので入れ替えて返す。
+                # ihdr has the height first, the reverse of PNG, so swap them on return.
                 if subtype == b"ihdr" and len(subcontent) >= 8:
                     height, width = struct.unpack(">II", subcontent[:8])
                     return width, height
         return None
-    # 生のコードストリーム (SOC + SIZ)。Xsiz/Ysiz から原点を引いた分が寸法。
+    # A raw codestream (SOC + SIZ). The dimensions are Xsiz/Ysiz minus the origin.
     if body[:4] == b"\xff\x4f\xff\x51" and len(body) >= 24:
         xsiz, ysiz, xosiz, yosiz = struct.unpack(">IIII", body[8:24])
         return xsiz - xosiz, ysiz - yosiz
@@ -121,19 +122,19 @@ def jp2_size(body):
 
 def image_size(body):
     size = png_size(body)
-    # (0, 0) を返す壊れた PNG を JPEG 2000 として読み直さないよう、明示的に判定する。
+    # Check explicitly so that a broken PNG returning (0, 0) is not reread as JPEG 2000.
     return size if size is not None else jp2_size(body)
 
 
 def describe(ostype, body):
-    """(表示用の文字列, このエントリが供給するピクセル数 or None) を返す。"""
+    """Return (a display string, the pixel count this entry supplies or None)."""
     slot = SLOTS.get(ostype)
     actual = image_size(body)
     if slot is None:
         return (f"{actual[0]}x{actual[1]}" if actual else "unknown type"), None
     expected, label = slot
     if actual is None:
-        # 寸法を持つはずの型が読めないなら、そのサイズは当てにできない。
+        # If a type that should have dimensions cannot be read, that size cannot be relied on.
         if ostype in HEADERLESS:
             return f"{label:<20} headerless", expected
         return f"{label:<20} UNREADABLE", None

@@ -1,4 +1,4 @@
-/** チャットの title を即時更新できるツールチップに置き換える。 */
+/** Replace the chat's title attributes with tooltips that can be updated immediately. */
 export function initChatTooltips(roots: HTMLElement[]): void {
   const tooltip = document.createElement("div");
   tooltip.id = "chat-tooltip";

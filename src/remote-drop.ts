@@ -5,32 +5,32 @@ import { IS_WINDOWS } from "./platform";
 
 // ── Drop to Remote (scp) ─────────────────────────────────────────────────────
 //
-// アクティブなタブが ssh で繋いでいる時、ウインドウへドロップしたファイルを scp で
-// そのホストへ送る (CYBERNEURA-DEV-1177)。ssh かどうか・接続先・scp の引数は Rust
-// (remote_drop.rs) が pty の前面のプロセスから決める。ここは見た目と確認だけ。
+// When the active tab is connected over ssh, files dropped onto the window are sent to that host with
+// scp (CYBERNEURA-DEV-1177). Whether it is ssh, the destination and the scp arguments are decided by Rust
+// (remote_drop.rs) from the pty's foreground process. This module only handles the look and the confirmation.
 //
-// - ドラッグが入った時に接続先を問い合わせ、ssh の時だけドロップゾーンを出す
-// - ドロップしても送らず、確認ダイアログで接続先・ファイル・送り先のディレクトリを見せる
-// - 送る時は、確認した接続の key を Rust に渡す。確認の間に ssh を抜けた・繋ぎ直した
-//   時は Rust が断る (表示用の接続先は -o HostName などの違いを含まないので比べない)
+// - When a drag enters, ask for the destination and show the drop zone only for ssh
+// - Dropping does not send; a confirmation dialog shows the destination, the files and the target directory
+// - When sending, pass the key of the confirmed connection to Rust. If ssh exited or reconnected during
+//   the confirmation, Rust refuses (the display label lacks differences such as -o HostName, so it is not compared)
 //
-// ssh でないタブへのドロップは何もしない (従来どおり)。
-// 検索バーと同じくウインドウに 1 つで、状態はモジュール変数で持つ。
+// Dropping onto a tab that is not ssh does nothing (as before).
+// Like the search bar there is one per window, and its state is kept in module variables.
 
 interface DropTarget {
   label: string;
-  /** 接続の同一性を比べる値 (Rust の SshTarget::identity)。送る時にそのまま返す */
+  /** Value used to compare connection identity (Rust's SshTarget::identity). Returned as is when sending */
   key: string;
 }
 
-/** ダイアログに並べるファイル名の数。超えた分は件数だけ出す */
+/** Number of file names listed in the dialog. Beyond that, only the count is shown */
 const LISTED_FILES_MAX = 5;
-/** 送り終えてからダイアログを閉じるまでの時間 */
+/** Time from finishing the send until the dialog closes */
 const DONE_CLOSE_MS = 1200;
 
 let getActiveSession: () => Session | undefined;
 let activatePaneAt: (x: number, y: number) => void;
-/** ドロップゾーンを出すか問い合わせた時のタブ。ドラッグ中に別のペインへ移ったら問い合わせ直す */
+/** The tab asked about showing the drop zone. Ask again if the drag moves to another pane */
 let zoneTabId: number | null = null;
 let zone: HTMLElement;
 let zoneLabel: HTMLElement;
@@ -42,15 +42,15 @@ let note: HTMLElement;
 let copyButton: HTMLButtonElement;
 let cancelButton: HTMLButtonElement;
 
-/** ドラッグごとの番号。問い合わせの応答が、次のドラッグの後に届いたら捨てる */
+/** Number of each drag. A reply to the query that arrives after the next drag is discarded */
 let dragSeq = 0;
-/** 確認中の送り先。ダイアログを閉じたら null */
+/** The destination being confirmed. null once the dialog is closed */
 let pending: { tabId: number; key: string; paths: string[] } | null = null;
 let busy = false;
 
 /**
- * @param activateAt 指した点 (CSS px) の下のペインをアクティブにする。分割している時、
- *   ドロップ先をカーソルの下のペインにするため
+ * @param activateAt Activates the pane under the given point (CSS px). When split, this makes
+ *   the pane under the cursor the drop target
  */
 export async function initRemoteDrop(
   container: HTMLElement,
@@ -88,17 +88,17 @@ export async function initRemoteDrop(
       }
     });
   } catch (e) {
-    // 受け取れなくてもターミナルは使えるので、初期化は止めない
+    // The terminal works even if drops cannot be received, so initialization is not stopped
     console.error("Failed to subscribe to drag-and-drop events:", e);
   }
 }
 
 /**
- * Tauri は位置を PhysicalPosition として渡すが、単位は OS で違う。macOS の wry は
- * draggingLocation のポイントをそのまま渡す (tauri-runtime-wry も変換せずに包むだけ) ので、
- * 倍率で割ると Retina では半分の位置になり別のペインを指す。Windows の WebView2 は
- * クライアント座標のピクセルなので、そちらだけ CSS px に直す。
- * 確認ダイアログを出している間はペインを動かさない。
+ * Tauri passes the position as a PhysicalPosition, but the unit differs per OS. macOS's wry
+ * passes draggingLocation's points as is (tauri-runtime-wry just wraps it without converting), so
+ * dividing by the scale would put it at half the position on Retina and point at another pane. Windows'
+ * WebView2 gives client-coordinate pixels, so only those are converted to CSS px.
+ * Panes are not changed while the confirmation dialog is shown.
  */
 function pointAt(position: { x: number; y: number }): void {
   if (pending) {
@@ -205,7 +205,7 @@ async function confirmDrop(paths: string[]): Promise<void> {
   if (!session || pending || paths.length === 0) {
     return;
   }
-  // ドロップした時点の接続先で確かめ直す (ドラッグ中に ssh を抜けていることがある)
+  // Recheck with the destination at drop time (ssh may have exited during the drag)
   const target = await remoteTarget(session.id);
   if (!target) {
     return;
@@ -278,7 +278,7 @@ function setNote(text: string, error = false): void {
   note.classList.toggle("error", error);
 }
 
-/** 閉じる。送っている途中でも閉じられる (scp は止めず、結果は捨てる) */
+/** Close. Can be closed even while sending (scp is not stopped; its result is discarded) */
 function closeDialog(): void {
   pending = null;
   busy = false;

@@ -1,4 +1,4 @@
-// ポインターのドラッグで並べ替える。ファイルのドロップは Tauri の WebView が受け取る。
+// Reorder tabs by pointer drag. File drops are received by Tauri's WebView.
 const DRAG_THRESHOLD = 5;
 const SCROLL_EDGE = 24;
 
@@ -97,7 +97,7 @@ export function initTabDrag(
     };
   });
 
-  // キャプチャは移動がしきい値を超えた時だけ始め、通常のクリックはボタンに届かせる。
+  // Capture starts only once the movement exceeds the threshold, so ordinary clicks reach the button.
   window.addEventListener("pointermove", (event) => {
     if (!drag || event.pointerId !== drag.pointerId) {
       return;
@@ -125,7 +125,7 @@ export function initTabDrag(
       return;
     }
     const source = drag.button;
-    // ドラッグ中に別のタブが閉じても、最後に印を付けたタブを挿入先にする。
+    // Even if another tab closes during the drag, the last marked tab is the insertion target.
     const drop = drag.started && !drag.cancelled && target?.button.isConnected ? target : undefined;
     finish();
     if (drop) {
@@ -148,7 +148,7 @@ export function initTabDrag(
     if (event.key === "Escape" && drag?.started) {
       event.preventDefault();
       event.stopPropagation();
-      // ボタンを離すまでキャプチャを残し、元のタブへのクリックを防ぐ。
+      // Keep the capture until the button is released, to prevent a click on the original tab.
       drag.cancelled = true;
       drag.button.classList.remove("dragging");
       markTarget();

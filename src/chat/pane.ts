@@ -221,7 +221,7 @@ export async function initAgentChat(appConfig: AppConfig, getSession: () => Sess
   input.addEventListener("compositionstart", () => { composing = true; });
   input.addEventListener("compositionend", () => { composing = false; });
   input.addEventListener("keydown", (e) => {
-    // WebKit は変換確定時に isComposing が false でも keyCode 229 を返す。
+    // WebKit returns keyCode 229 when committing a conversion even if isComposing is false.
     if (composing || e.isComposing || e.keyCode === 229 || e.repeat) return;
     if (e.key !== "Enter" || !primaryModifierHeld(e) || e.shiftKey || e.altKey) return;
     e.preventDefault();
@@ -272,8 +272,8 @@ async function setVisible(open: boolean): Promise<void> {
   if (resizing) return;
   resizing = true;
   try {
-    // 開く時は保存した幅 (初回はターミナルの半分) だけウインドウを広げる。閉じる時は Rust が
-    // 開いた時に広げた分だけ戻すので、幅は使われない
+    // When opening, widen the window by the saved width (half the terminal the first time). When closing,
+    // Rust shrinks it back by what it widened on open, so the width is not used
     const workspace = document.getElementById("workspace")!;
     const width = open
       ? initialChatWidth(storedChatWidth(), document.getElementById("terminal-pane")!.getBoundingClientRect().width)

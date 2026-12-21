@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""アイコンのマスター素材を生成する。
+"""Generate the master icon artwork.
 
-図柄は「開いた戸口 (上下対称の台形) から漏れる光」で、そこにプロンプト `>` を
-抜いてある。`>` を線で描かないのは、メニューバーの 18pt で細線が消えるため。
+The glyph is "light spilling from an open doorway (a vertically symmetric trapezoid)", with the
+prompt `>` cut out of it. `>` is not drawn as a line because thin lines vanish at 18pt in the menu bar.
 
-用途ごとに余白と色の扱いが違うので、1 枚を使い回さず 4 種類を出す。
+Each use needs different margins and colours, so instead of reusing one image it outputs 4 kinds.
 
     python3 resources/app-icons/generate.py
 
-要 rsvg-convert (brew install librsvg)。
+Requires rsvg-convert (brew install librsvg).
 """
 
 import subprocess
@@ -19,19 +19,22 @@ OUT = Path(__file__).resolve().parent
 PLATE = "#1e1e2e"
 LIGHT = "#f2d5a0"
 
-# 図柄。左 (手前) が高く右 (奥) が低い台形で透視をつくる。cy=50 で上下対称。
+# The glyph. A trapezoid tall on the left (near) and short on the right (far) creates
+# perspective. Symmetric about cy=50.
 DOOR_NEAR_X, DOOR_FAR_X = 28.0, 74.0
 DOOR_NEAR_H, DOOR_FAR_H = 68.0, 42.0
-CHEVRON = (41.0, 17.0, 15.0, 11.0)  # x, 幅, 半分の高さ, 太さ
+CHEVRON = (41.0, 17.0, 15.0, 11.0)  # x, width, half height, thickness
 
-# 背景の角丸。キャンバス全体ではなく余白を除いた背景矩形に対する割合。
+# Corner radius of the background, as a ratio of the background rectangle without margins,
+# not of the whole canvas.
 RADIUS_PERCENT = 20.0
-# トレイ用に図柄が占める割合。メニューバーでは高さが効くので長辺基準。
+# The share of the tray icon the glyph occupies. Height is what counts in the menu bar, so it
+# is based on the long side.
 TRAY_FILL_PERCENT = 88.0
-# Windows のアプリアイコンでは図柄を背景いっぱいまで拡大する (CYBERNEURA-DEV-884)。
-# 背景だけ full-bleed にしても、図柄が背景の半分しか無いと小さく見える。
-# 暗い背景は Windows のダークなタスクバーに溶けるので、目に入るのは図柄の大きさになる。
-# 値は背景に対する図柄の長辺 (高さ) の割合。
+# In the Windows app icon the glyph is enlarged to fill the background (CYBERNEURA-DEV-884).
+# Making only the background full-bleed still looks small if the glyph is half the background.
+# The dark background blends into Windows' dark taskbar, so what the eye sees is the glyph's size.
+# The value is the glyph's long side (height) as a ratio of the background.
 WIN_MARK_FILL_PERCENT = 86.0
 
 
@@ -57,8 +60,9 @@ def _chevron(cy=50.0):
     return "M " + " L ".join(f"{x:.2f} {y:.2f}" for x, y in pts) + " Z"
 
 
-# 台形と `>` を 1 つの path にまとめ、evenodd で `>` を穴にする。
-# 別 path を背景色で重ねる方式だと、トレイ用の透過素材でアルファに穴が開かない。
+# Combine the trapezoid and `>` into one path and make `>` a hole with evenodd.
+# Overlaying a separate path in the background colour would not cut a hole in the alpha of the
+# transparent tray artwork.
 MARK = _doorway() + " " + _chevron()
 
 MARK_BOX = (
@@ -70,7 +74,7 @@ MARK_BOX = (
 
 
 def _mark_transform(fill_percent):
-    """図柄を背景の中央へ、長辺が `fill_percent` になるよう置く transform。"""
+    """A transform that centres the glyph on the background with its long side at `fill_percent`."""
     x0, x1, y0, y1 = MARK_BOX
     w, h = x1 - x0, y1 - y0
     s = fill_percent / max(w, h)
@@ -80,10 +84,11 @@ def _mark_transform(fill_percent):
 
 
 def svg_plate(margin_percent, mark_fill_percent=None):
-    """角丸の背景に図柄を載せる。
+    """Put the glyph on a rounded background.
 
-    `mark_fill_percent` を渡すと、図柄を元の配置ではなく背景に対するその割合まで
-    拡大して中央に置く。省略時は元の配置 (macOS / favicon と同じ見た目) のまま。
+    With `mark_fill_percent`, the glyph is enlarged to that ratio of the background and centred
+    instead of keeping its original placement. Without it, the original placement is kept (the
+    same look as macOS / favicon).
     """
     inner = 100 - 2 * margin_percent
     scale = inner / 100
@@ -116,15 +121,16 @@ def svg_tray():
 
 
 TARGETS = {
-    # macOS のアプリアイコンだけ背景に余白を空ける。空けないと Dock で他アプリより大きく見える。
+    # Only the macOS app icon has a margin around the background. Without it, it looks bigger
+    # than other apps in the Dock.
     "astragal-mac-icon": (svg_plate(10.0), 1024),
-    # Web 向けは full-bleed。図柄の配置は macOS と同じ。
+    # The web one is full-bleed. The glyph placement is the same as macOS.
     "astragal-favicon": (svg_plate(0.0), 1024),
-    # Windows のアプリアイコン (icon.ico)。背景は full-bleed で、図柄も背景いっぱいまで拡大する。
+    # The Windows app icon (icon.ico). The background is full-bleed and the glyph is enlarged to fill it.
     "astragal-win-icon": (svg_plate(0.0, WIN_MARK_FILL_PERCENT), 1024),
-    # macOS メニューバー用。template 画像はアルファしか使われないので単色 + 透過。
+    # For the macOS menu bar. Template images use only alpha, so a single colour + transparency.
     "tray-mac": (svg_tray(), 256),
-    # Windows トレイには template の概念が無いのでカラーのまま。
+    # The Windows tray has no concept of template images, so it stays in colour.
     "tray-win": (svg_plate(0.0), 256),
 }
 
