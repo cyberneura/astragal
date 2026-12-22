@@ -2318,7 +2318,7 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 agent_process::stop_all_and_wait(app);
-                update::relaunch_after_exit();
+                update::relaunch_after_exit(app);
             }
             // A click on the Dock icon (and reopening the already running .app from Finder).
             // The icon is in the Dock only while main is shown, but bring main forward if it is

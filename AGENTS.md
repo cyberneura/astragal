@@ -618,15 +618,17 @@ so the webview has no updater permission and there is no npm package for it.
 - Nothing is downloaded or installed without "Install and Restart". The question says that every terminal session ends.
 - Restart on macOS: `AppHandle::restart()` would start the app with its launch arguments, so a command given with `-e`
   would run again and a launch at login (`--minimized`) would come back hidden. Instead the bundle path is noted,
-  the app exits through the event loop (agents stopped, single-instance socket removed), and `RunEvent::Exit` starts
-  the bundle again with `open -n -a` and no arguments (`update::relaunch_after_exit`). A dev run outside a bundle
+  the app exits through the event loop (agents stopped), and `RunEvent::Exit` releases the single-instance socket
+  (the plugin would keep it until after that handler) and starts the bundle again with `open -n -a` and no arguments
+  (`update::relaunch_after_exit`). A dev run outside a bundle
   refuses to install (the plugin would treat the executable's folder as the app and replace it).
 - Windows: the plugin starts the NSIS installer and calls `process::exit` itself, so `on_before_exit` stops the agents.
   The installer starts Astragal again with the launch arguments (the plugin does not let them be replaced); when they
   carry a command (`-e`), `restart_after_install(false)` leaves it closed instead of running the command again, and the
   question offers "Install and Quit" instead of "Install and Restart".
-- `tauri-plugin-updater` is pinned to `~2.12.0`: 2.13 and later require tauri 2.12. It uses native TLS like `reqwest`
-  in `Cargo.toml` (no rustls / ring) and no `zip` feature (only for the old zipped update format).
+- `tauri-plugin-updater` must stay at 2.13.2 or later: before that, a failed install on macOS could delete the installed
+  app (the second rename had no rollback). It uses native TLS like `reqwest` in `Cargo.toml` (no rustls / ring) and no
+  `zip` feature (only for the old zipped update format).
 
 Release side (`.github/workflows/release.yml`):
 
@@ -646,8 +648,9 @@ Release side (`.github/workflows/release.yml`):
   private key is only a warning in the build).
 - `requireSignedVersion` makes the app refuse a signature whose trusted comment has no `version:` (latest.json is not
   signed, so an older signed build could otherwise be offered as a newer version), and `make-latest-json.sh` refuses
-  one too; the tauri-cli bundler writes it from 2.12 on, so `@tauri-apps/cli` must stay at 2.12 or later. Publishing marks the Release Latest only when no newer version is Latest
-  already, since Check for Updates follows `releases/latest`.
+  one too; the tauri-cli bundler writes it from 2.11.5 on, so `@tauri-apps/cli` must not go below that.
+- Publishing marks the Release Latest only when no newer version is Latest already, since Check for Updates follows
+  `releases/latest`.
 - Users of a version without Check for Updates have to update by hand once (dmg / installer, or `brew upgrade --cask
   astragal`).
 

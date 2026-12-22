@@ -237,8 +237,8 @@ async fn run(app: &AppHandle) -> Result<Option<String>, String> {
 
     // restart() relaunches with the launch arguments: a command given with -e would run again
     // unasked, and a launch at login would come back hidden in the menu bar. Exit through the
-    // event loop instead (the agents are stopped and the single-instance socket is removed on the
-    // way), then start the bundle again without arguments (`relaunch_after_exit`)
+    // event loop instead (the agents are stopped on the way), then start the bundle again without
+    // arguments (`relaunch_after_exit`)
     #[cfg(target_os = "macos")]
     if let Ok(mut relaunch) = RELAUNCH.lock() {
         *relaunch = Some(bundle);
@@ -253,10 +253,10 @@ fn launched_with_command() -> bool {
     crate::cli::parse(std::env::args()).is_ok_and(|parsed| parsed.exec.is_some())
 }
 
-/// Called from RunEvent::Exit, after the cleanup. LaunchServices starts the updated bundle as a
-/// new process (a child of this one would look like a launch from a terminal to `cli`)
+/// Called from RunEvent::Exit, after the agents have stopped. LaunchServices starts the updated
+/// bundle as a new process (a child of this one would look like a launch from a terminal to `cli`)
 #[cfg(target_os = "macos")]
-pub fn relaunch_after_exit() {
+pub fn relaunch_after_exit(app: &AppHandle) {
     let Some(bundle) = RELAUNCH
         .lock()
         .ok()
@@ -264,6 +264,9 @@ pub fn relaunch_after_exit() {
     else {
         return;
     };
+    // The plugin keeps the single-instance socket until after this handler; the new process would
+    // hand its launch to this exiting one and quit
+    tauri_plugin_single_instance::destroy(app);
     if let Err(e) = std::process::Command::new("/usr/bin/open")
         .arg("-n")
         .arg("-a")
@@ -275,4 +278,4 @@ pub fn relaunch_after_exit() {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn relaunch_after_exit() {}
+pub fn relaunch_after_exit(_app: &AppHandle) {}
