@@ -37,7 +37,8 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdDQUZEMEYzMDcyRjEzMjgKUldRb0V5OEg4OUN2ZkZuVkR5MnkxU0s1M1dQdUczTUNvZS8rMExCREhldjZBckhZZkI4cjdKMDQK",
-      "endpoints": ["https://github.com/cyberneura/astragal/releases/latest/download/latest.json"]
+      "endpoints": ["https://github.com/cyberneura/astragal/releases/latest/download/latest.json"],
+      "requireSignedVersion": true
     }
   },
   "bundle": {

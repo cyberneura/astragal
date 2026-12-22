@@ -643,7 +643,10 @@ Release side (`.github/workflows/release.yml`):
   re-run of an old failed job keeps that id after the Release was published).
 - The publish job downloads both update files and `.sig`s from the draft and `scripts/make-latest-json.sh` verifies
   each signature against `plugins.updater.pubkey` before writing `latest.json` (a pubkey that does not match the
-  private key is only a warning in the build). Publishing marks the Release Latest only when no newer version is Latest
+  private key is only a warning in the build).
+- `requireSignedVersion` makes the app refuse a signature whose trusted comment has no `version:` (latest.json is not
+  signed, so an older signed build could otherwise be offered as a newer version), and `make-latest-json.sh` refuses
+  one too; the tauri-cli bundler writes it from 2.12 on, so `@tauri-apps/cli` must stay at 2.12 or later. Publishing marks the Release Latest only when no newer version is Latest
   already, since Check for Updates follows `releases/latest`.
 - Users of a version without Check for Updates have to update by hand once (dmg / installer, or `brew upgrade --cask
   astragal`).
