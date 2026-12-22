@@ -242,7 +242,7 @@ pub fn relaunch_from_terminal() -> Option<i32> {
 
 /// Returns `Foo.app` from `Foo.app/Contents/MacOS/foo`. `None` outside a bundle (dev run)
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn app_bundle(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn app_bundle(exe: &Path) -> Option<PathBuf> {
     let macos_dir = exe.parent()?;
     let contents = macos_dir.parent()?;
     let bundle = contents.parent()?;

@@ -16,6 +16,7 @@ mod remote_drop;
 mod settings;
 mod shell_integration;
 mod tab_summary;
+mod update;
 
 use base64::Engine;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
@@ -789,6 +790,15 @@ fn dock_follows(win: &WebviewWindow, main_shown: bool) {
     let _ = main_shown;
 }
 
+/// Runs `dock_follows` for main's current visibility. A dialog on main (rfd) puts back, when it
+/// closes, the activation policy from when it opened, and main may have been hidden meanwhile.
+fn follow_main_in_dock(app: &AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let shown = main.is_visible().unwrap_or(false);
+        dock_follows(&main, shown);
+    }
+}
+
 /// The id of the Hide item in the app menu (`app_menu`).
 #[cfg(target_os = "macos")]
 const APP_MENU_HIDE_ID: &str = "app_hide";
@@ -803,6 +813,11 @@ const APP_MENU_ABOUT_ID: &str = "app_about";
 /// same reason as About.
 #[cfg(target_os = "macos")]
 const APP_MENU_SETTINGS_ID: &str = "app_settings";
+
+/// The id of the Third-Party Licenses item in the app menu (kept apart from the tray's "licenses"
+/// for the same reason as About).
+#[cfg(target_os = "macos")]
+const APP_MENU_LICENSES_ID: &str = "app_licenses";
 
 /// The same layout as Tauri's default app menu (`Menu::default`), with Hide, About and Quit replaced
 /// by our own items (macOS only).
@@ -830,8 +845,14 @@ fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let settings = MenuItemBuilder::with_id(APP_MENU_SETTINGS_ID, "Settings…")
         .accelerator("Cmd+,")
         .build(app)?;
+    let licenses =
+        MenuItemBuilder::with_id(APP_MENU_LICENSES_ID, "Third-Party Licenses").build(app)?;
+    // Same id as the tray's item: the tray's `on_menu_event` handles it for both menus
+    let check_for_updates = update::menu_item(app)?;
     let app_submenu = SubmenuBuilder::new(app, pkg_info.name.clone())
         .item(&about)
+        .item(&licenses)
+        .item(&check_for_updates)
         .separator()
         .item(&settings)
         .separator()
@@ -1549,6 +1570,7 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let about = MenuItemBuilder::with_id("about", "About Astragal").build(app)?;
     let settings = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
     let licenses = MenuItemBuilder::with_id("licenses", "Third-Party Licenses").build(app)?;
+    let check_for_updates = update::menu_item(app)?;
     let mouse_integration = CheckMenuItemBuilder::with_id(
         mouse_integration::TRAY_MENU_ID,
         mouse_integration::MENU_LABEL,
@@ -1580,6 +1602,7 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .separator()
         .item(&about)
         .item(&licenses)
+        .item(&check_for_updates)
         .item(&close)
         .build()?;
 
@@ -1624,6 +1647,8 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("astragal: failed to show the licenses window: {e}");
                 }
             }
+            // This handler gets every menu event of the app, so this also covers the app menu's item
+            update::MENU_ID => update::check(app),
             mouse_integration::TRAY_MENU_ID => mouse_integration::toggle(app),
             "autostart" => toggle_autostart(app, &autostart),
             #[cfg(target_os = "macos")]
@@ -2121,6 +2146,11 @@ pub fn run() {
                     eprintln!("astragal: failed to show the settings window: {e}");
                 }
             }
+            APP_MENU_LICENSES_ID => {
+                if let Err(e) = show_licenses_window(app) {
+                    eprintln!("astragal: failed to show the licenses window: {e}");
+                }
+            }
             _ => {}
         });
     builder
@@ -2128,6 +2158,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             let launch = match cli::parse(&args) {
                 Ok(parsed) => {
@@ -2287,6 +2318,7 @@ pub fn run() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 agent_process::stop_all_and_wait(app);
+                update::relaunch_after_exit();
             }
             // A click on the Dock icon (and reopening the already running .app from Finder).
             // The icon is in the Dock only while main is shown, but bring main forward if it is

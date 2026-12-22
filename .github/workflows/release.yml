@@ -281,14 +281,18 @@ jobs:
       matrix:
         include:
           # A universal dmg for both Intel and Apple Silicon. Developer ID signing + notarization
-          # (both the .app and the dmg).
+          # (both the .app and the dmg). `app` is listed too: the update file (.app.tar.gz) is made
+          # from the app bundle, and `--bundles dmg` alone makes none.
+          # tauri.release.conf.json turns on createUpdaterArtifacts. It stays out of tauri.conf.json
+          # because the bundler then requires TAURI_SIGNING_PRIVATE_KEY, and local builds would fail.
           - platform: macos-latest
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
-            args: --target universal-apple-darwin --bundles dmg
-          # Windows gets only an unsigned NSIS installer (.exe). No MSI.
+            args: --target universal-apple-darwin --bundles app,dmg --config src-tauri/tauri.release.conf.json
+          # Windows gets only an unsigned NSIS installer (.exe). No MSI. The updater runs the same
+          # installer.
           - platform: windows-latest
             rust-targets: ''
-            args: --bundles nsis
+            args: --bundles nsis --config src-tauri/tauri.release.conf.json
     runs-on: ${{ matrix.platform }}
     # On top of a universal (2-architecture) build with an empty Rust cache, the wait for Apple's
     # notarization service is unpredictable, so allow plenty of time. This is the limit for a hang;
@@ -339,6 +343,42 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      # Without the updater key the bundler stops anyway, but with a message that does not say which
+      # Secret to add. Every release has to be signed with the same key: installed apps verify updates
+      # against the pubkey in tauri.conf.json.
+      - name: Check updater signing secrets
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          missing=()
+          for name in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing repository secrets: ${missing[*]}. Check for Updates needs every release signed with the updater key."
+            exit 1
+          fi
+
+      # The draft job's release id is fixed for this run. A re-run of a failed job reuses it, also after
+      # the Release has since been published, and both the upload below and tauri-action (given
+      # releaseId) would then replace the assets of a published Release.
+      - name: Refuse to upload into a published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+        shell: bash
+        run: |
+          draft=$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" --jq '.draft')
+          if [ "$draft" != "true" ]; then
+            echo "::error::release ${RELEASE_ID} is no longer a draft; not uploading into it"
+            exit 1
+          fi
 
       # If even one of the signing / notarization Secrets is missing, the tauri CLI just gets an empty
       # string and signing or notarizing the .app is silently skipped. It should also fail later at the
@@ -414,6 +454,8 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: pnpm exec tauri build ${{ matrix.args }}
 
       # Without notarizing the dmg, the downloaded dmg is rejected by Gatekeeper's check (spctl --type open)
@@ -461,25 +503,47 @@ jobs:
       # Upload to the draft Release prepared by the draft job, by ID rather than by tag.
       # So that an incomplete Release is never published if a build fails partway, the publish job
       # publishes it only after every platform succeeds.
-      - name: Upload the dmg to the draft release
+      # The update file is Astragal.app.tar.gz in the bundle; it is uploaded with the version in its
+      # name, and its .sig next to it under the same name + .sig (the publish job pairs them by name).
+      - name: Upload the dmg and the update file to the draft release
         if: matrix.platform == 'macos-latest'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_ID: ${{ needs.draft.outputs.release_id }}
           DMG: ${{ steps.dmg.outputs.dmg }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          NAME=$(basename "$DMG")
-          export NAME
-          # On a rerun, a same-named asset uploaded by the previous run remains, and it cannot be
-          # uploaded under the same name.
-          for id in $(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets?per_page=100" \
-            --jq '.[] | select(.name == env.NAME) | .id'); do
-            gh api -X DELETE "repos/${GH_REPO}/releases/assets/${id}"
-            echo "Deleted the previous asset ${id} (${NAME})."
+          UPDATE=src-tauri/target/universal-apple-darwin/release/bundle/macos/Astragal.app.tar.gz
+          for file in "$UPDATE" "$UPDATE.sig"; do
+            if [ ! -f "$file" ]; then
+              echo "::error::${file} was not built; is createUpdaterArtifacts on?"
+              exit 1
+            fi
           done
-          gh api -X POST "https://uploads.github.com/repos/${GH_REPO}/releases/${RELEASE_ID}/assets?name=${NAME}" \
-            -H "Content-Type: application/x-apple-diskimage" --input "$DMG" --jq '.browser_download_url'
+          # The build took a while; check again right before touching the assets
+          draft=$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" --jq '.draft')
+          if [ "$draft" != "true" ]; then
+            echo "::error::release ${RELEASE_ID} is no longer a draft; not uploading into it"
+            exit 1
+          fi
+          upload() {
+            local file="$1" type="$3"
+            NAME="$2"
+            export NAME
+            # On a rerun, a same-named asset uploaded by the previous run remains, and it cannot be
+            # uploaded under the same name.
+            for id in $(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets?per_page=100" \
+              --jq '.[] | select(.name == env.NAME) | .id'); do
+              gh api -X DELETE "repos/${GH_REPO}/releases/assets/${id}"
+              echo "Deleted the previous asset ${id} (${NAME})."
+            done
+            gh api -X POST "https://uploads.github.com/repos/${GH_REPO}/releases/${RELEASE_ID}/assets?name=${NAME}" \
+              -H "Content-Type: ${type}" --input "$file" --jq '.browser_download_url'
+          }
+          upload "$DMG" "$(basename "$DMG")" application/x-apple-diskimage
+          upload "$UPDATE" "Astragal_${VERSION}_universal.app.tar.gz" application/gzip
+          upload "$UPDATE.sig" "Astragal_${VERSION}_universal.app.tar.gz.sig" text/plain
 
       # On Windows tauri-action does the build and the upload to the draft Release (releaseId).
       # Given releaseId, tauri-action neither looks up nor creates the Release, so tagName /
@@ -487,25 +551,30 @@ jobs:
       # On a rerun it replaces same-named assets.
       # Pinned to a commit SHA rather than the mutable tag @v0 (prevents a supply-chain attack where the
       # tag is swapped to steal the contents: write token).
+      # It also uploads the installer's .sig. Its own latest.json is off: it would list only Windows
+      # (the publish job writes latest.json for both platforms).
       - name: Build and upload to GitHub Release (draft)
         if: matrix.platform == 'windows-latest'
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           # Call the tauri CLI directly, bypassing the "tauri" script in package.json
           # (inline env assignments are a syntax error in the Windows shell).
           tauriScript: pnpm exec tauri
           releaseId: ${{ needs.draft.outputs.release_id }}
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
 
   # Publish the draft only when the build and upload succeeded.
   # On failure it stays a draft (an incomplete Release is never published).
   publish:
-    needs: [plan, build]
+    needs: [plan, draft, build]
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -514,9 +583,101 @@ jobs:
         with:
           persist-credentials: false
 
+      # Check for Updates reads releases/latest/download/latest.json. Put on the draft before
+      # publishing, the new version becomes visible the moment it is published.
+      - name: Attach latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          # Stop on failure inside functions in $(...) too (by default bash drops -e inside a
+          # command substitution)
+          shopt -s inherit_errexit
+          gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" > "$RUNNER_TEMP/release.json"
+          if [ "$(jq -r '"\(.draft) \(.tag_name)"' "$RUNNER_TEMP/release.json")" != "true v${VERSION}" ]; then
+            echo "::error::release ${RELEASE_ID} is not the draft of v${VERSION}"
+            exit 1
+          fi
+          gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets?per_page=100" > "$RUNNER_TEMP/assets.json"
+
+          # Check that there is exactly one asset with the given ending plus its .sig, and download
+          # both under the asset names (make-latest-json.sh reads <name>.sig next to the file and
+          # verifies it against the file)
+          mkdir -p "$RUNNER_TEMP/updater"
+          download() {
+            local name="$1" id
+            id=$(jq -r --arg n "$name" '.[] | select(.name == $n) | .id' "$RUNNER_TEMP/assets.json")
+            if [ -z "$id" ]; then
+              echo "::error::no asset named ${name}; was the updater key set?" >&2
+              return 1
+            fi
+            # gh api writes the body to stdout even on an HTTP error, so always stop on failure
+            gh api -H "Accept: application/octet-stream" "repos/${GH_REPO}/releases/assets/${id}" \
+              > "$RUNNER_TEMP/updater/${name}" || return 1
+          }
+          fetch_update() {
+            local suffix="$1" names count
+            names=$(jq -r --arg s "$suffix" '.[] | select(.name | endswith($s)) | .name' "$RUNNER_TEMP/assets.json")
+            count=$(echo "$names" | grep -c . || true)
+            if [ "$count" -ne 1 ]; then
+              echo "::error::expected exactly one asset ending in ${suffix}, found ${count}: ${names}" >&2
+              return 1
+            fi
+            download "$names" || return 1
+            download "${names}.sig" || return 1
+            echo "$RUNNER_TEMP/updater/${names}"
+          }
+          mac_update=$(fetch_update "_${VERSION}_universal.app.tar.gz")
+          win_update=$(fetch_update "_${VERSION}_x64-setup.exe")
+
+          # Verify the signatures with the pubkey in tauri.conf.json before writing (a mismatch with
+          # the private key is only a warning in the build)
+          bash scripts/make-latest-json.sh "$VERSION" \
+            "https://github.com/${GH_REPO}/releases/download/v${VERSION}" \
+            src-tauri/tauri.conf.json "$mac_update" "$win_update" > "$RUNNER_TEMP/latest.json"
+          cat "$RUNNER_TEMP/latest.json"
+
+          # Never rewrite assets of a published Release (for example one published by hand)
+          draft=$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" --jq '.draft')
+          if [ "$draft" != "true" ]; then
+            echo "::error::release ${RELEASE_ID} is no longer a draft; not attaching latest.json"
+            exit 1
+          fi
+          # On a re-run of a failed run, replace a latest.json left by the earlier attempt
+          for id in $(jq -r '.[] | select(.name == "latest.json") | .id' "$RUNNER_TEMP/assets.json"); do
+            gh api -X DELETE "repos/${GH_REPO}/releases/assets/${id}"
+          done
+          gh api -X POST "https://uploads.github.com/repos/${GH_REPO}/releases/${RELEASE_ID}/assets?name=latest.json" \
+            -H "Content-Type: application/json" --input "$RUNNER_TEMP/latest.json" --jq '.browser_download_url'
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          gh release edit "v${VERSION}" --draft=false --latest
+          # Check for Updates reads releases/latest. If Latest moved when an older version's draft
+          # is published later, users of the newer version would see nothing and users of versions
+          # in between would be sent to the older one.
+          # Stop when it cannot be read for any reason but 404 (no Release yet). Marking Latest
+          # without comparing could move it backwards
+          if latest=$(gh api "repos/${GH_REPO}/releases/latest" --jq '.tag_name' 2> "$RUNNER_TEMP/latest.err"); then
+            :
+          elif grep -q "HTTP 404" "$RUNNER_TEMP/latest.err"; then
+            latest=""
+          else
+            cat "$RUNNER_TEMP/latest.err" >&2
+            echo "::error::could not read the current Latest release. Not guessing."
+            exit 1
+          fi
+          make_latest=true
+          if [ -n "$latest" ] && [ "$latest" != "v${VERSION}" ]; then
+            newest=$(printf '%s\n%s\n' "${latest#v}" "$VERSION" | sort -V | tail -n 1)
+            if [ "$newest" != "$VERSION" ]; then
+              echo "::warning::${latest} is newer than v${VERSION}; publishing without marking it Latest"
+              make_latest=false
+            fi
+          fi
+          gh release edit "v${VERSION}" --draft=false --latest="$make_latest"

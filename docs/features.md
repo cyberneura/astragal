@@ -17,6 +17,7 @@ with it.
 - [Turn the mouse off for vim and tmux](#turn-the-mouse-off-for-vim-and-tmux)
 - [Open a tab from the command line](#open-a-tab-from-the-command-line)
 - [Keep secrets in 1Password, not in the config file](#keep-secrets-in-1password-not-in-the-config-file)
+- [Update from the menu](#update-from-the-menu)
 
 ## Drop a terminal down from the menu bar
 
@@ -140,3 +141,9 @@ can stay in 1Password:
 ```yaml
 config_override_command: op read "op://development/astragal/config-yaml"
 ```
+
+## Update from the menu
+
+Choose Check for Updates… in the menu bar icon's right-click menu (or in the app menu on macOS). If there is a newer
+release, Astragal asks first, then downloads it, installs it and restarts (on Windows, an Astragal started with `-e`
+closes instead, so the command does not run again). It never checks or installs on its own.
