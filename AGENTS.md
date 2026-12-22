@@ -37,6 +37,7 @@ Japanese stays only where it is data: test inputs for CJK width, full-width text
 | `src/about.ts` / `src/built.ts` / `src-tauri/src/about.rs` | The window opened from About in the tray menu. Shows the build time in local time below the version (`built_at` / `zone` from `app_info`; the line is formatted in `built.ts`) |
 | `src/settings.ts` / `src/settings-fields.ts` / `src-tauri/src/settings.rs` | The Settings window (form, pure helpers / reading, writing and validating the settings file) |
 | `src/licenses.ts` | The window opened from Third-Party Licenses in the tray menu (shows `THIRD-PARTY-NOTICES.txt`) |
+| `src-tauri/src/update.rs` | Check for Updates… (tauri-plugin-updater, all in Rust). See "Updates" |
 | `src-tauri/src/crash_log.rs` | Recording why the app crashed. Writes to `panic.log` from a panic hook, and on macOS installs the exception guard below |
 | `src-tauri/src/objc_exception.rs` / `src-tauri/src/macos/exception_guard.m` | macOS: wraps `-sendEvent:` of NSApplication and NSWindow so that Objective-C exceptions thrown by AppKit during event handling do not crash the app |
 | `resources/app-icons/` | Master icon artwork and `generate.py` / `inspect_icns.py` |
@@ -595,6 +596,60 @@ The source of truth for the version is just two files, `src-tauri/tauri.conf.jso
 so do not bump it. When the version is changed and lands on main, `release.yml` builds, signs and notarizes it and
 publishes a GitHub Release, so **if a PR includes a version bump, merging it becomes a release**.
 The procedure is in "Release" in `README.md`.
+
+## Updates (src-tauri/src/update.rs)
+
+Check for Updates… sits in the tray menu after About and Third-Party Licenses (macOS and Windows), and in the macOS
+app menu after About and Third-Party Licenses. It is the only check: there is no automatic one. Everything runs in Rust,
+so the webview has no updater permission and there is no npm package for it.
+
+- Both menu items are kept in step (`UpdateMenu`): the label shows `Checking for Updates…`, `Downloading Update… NN%`
+  and `Installing Update…`, and both stay disabled while a run is going and until its result dialog is closed. An
+  `AtomicBool` stops a second run from clicks queued before the items were disabled. Both items share one id, and only
+  the tray's `on_menu_event` handles it: that handler gets every menu event of the app, the app menu's included.
+- Menu labels are queued to the main thread without waiting (`update::show`). `set_text` from another thread waits for
+  the main thread, and while the tray menu is open `popup_tray_menu` holds the event loop's callback, so the download
+  would stop until the menu closed.
+- The check times out after 30 s and the download after 15 min (the plugin has no timeout of its own, and a stalled
+  connection would leave the items disabled).
+- Every dialog (up to date / "Install and Restart" or "Later" / error) is a sheet on main, the same way as the ⌘Q
+  question: main is shown with `present_window` on the main thread *before* the dialog is made, and
+  `follow_main_in_dock` runs again after it closes. `hide_on_blur` does not hide a window with a sheet.
+- Nothing is downloaded or installed without "Install and Restart". The question says that every terminal session ends.
+- Restart on macOS: `AppHandle::restart()` would start the app with its launch arguments, so a command given with `-e`
+  would run again and a launch at login (`--minimized`) would come back hidden. Instead the bundle path is noted,
+  the app exits through the event loop (agents stopped, single-instance socket removed), and `RunEvent::Exit` starts
+  the bundle again with `open -n -a` and no arguments (`update::relaunch_after_exit`). A dev run outside a bundle
+  refuses to install (the plugin would treat the executable's folder as the app and replace it).
+- Windows: the plugin starts the NSIS installer and calls `process::exit` itself, so `on_before_exit` stops the agents.
+  The installer starts Astragal again with the launch arguments (the plugin does not let them be replaced); when they
+  carry a command (`-e`), `restart_after_install(false)` leaves it closed instead of running the command again, and the
+  question offers "Install and Quit" instead of "Install and Restart".
+- `tauri-plugin-updater` is pinned to `~2.12.0`: 2.13 and later require tauri 2.12. It uses native TLS like `reqwest`
+  in `Cargo.toml` (no rustls / ring) and no `zip` feature (only for the old zipped update format).
+
+Release side (`.github/workflows/release.yml`):
+
+- `plugins.updater` in `tauri.conf.json` holds the public key and the endpoint
+  `releases/latest/download/latest.json`. The private key and its password are the `TAURI_SIGNING_PRIVATE_KEY` /
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets (kept in 1Password). **Losing the private key, or replacing the key pair
+  after a release, means installed apps can no longer be updated**: they verify against the public key built into them.
+- Only release builds make the signed update files: `src-tauri/tauri.release.conf.json` (passed with `--config`) turns
+  on `bundle.createUpdaterArtifacts`. It stays out of `tauri.conf.json` because the bundler then requires the private
+  key, and local builds would fail. macOS builds `--bundles app,dmg` (the update file `Astragal.app.tar.gz` comes from
+  the app bundle) and uploads it as `Astragal_<version>_universal.app.tar.gz` with its `.sig`; on Windows tauri-action
+  uploads the `-setup.exe` and its `.sig` (`includeUpdaterJson: false`).
+- The build job checks both secrets first, and refuses to upload when the draft's release id is no longer a draft (a
+  re-run of an old failed job keeps that id after the Release was published).
+- The publish job downloads both update files and `.sig`s from the draft and `scripts/make-latest-json.sh` verifies
+  each signature against `plugins.updater.pubkey` before writing `latest.json` (a pubkey that does not match the
+  private key is only a warning in the build).
+- `requireSignedVersion` makes the app refuse a signature whose trusted comment has no `version:` (latest.json is not
+  signed, so an older signed build could otherwise be offered as a newer version), and `make-latest-json.sh` refuses
+  one too; the tauri-cli bundler writes it from 2.12 on, so `@tauri-apps/cli` must stay at 2.12 or later. Publishing marks the Release Latest only when no newer version is Latest
+  already, since Check for Updates follows `releases/latest`.
+- Users of a version without Check for Updates have to update by hand once (dmg / installer, or `brew upgrade --cask
+  astragal`).
 
 ## winget
 

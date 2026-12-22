@@ -164,15 +164,8 @@ fn ask(app: &AppHandle, main: &WebviewWindow, asking: Arc<AtomicBool>) {
                     return;
                 }
                 asking.store(false, Ordering::Release);
-                // rfd has put back the policy from when the sheet opened; main may have been
-                // hidden meanwhile, so follow main's visibility again
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    if let Some(main) = handle.get_webview_window("main") {
-                        let shown = main.is_visible().unwrap_or(false);
-                        crate::dock_follows(&main, shown);
-                    }
-                });
+                let _ = app.run_on_main_thread(move || crate::follow_main_in_dock(&handle));
             }
         });
 }

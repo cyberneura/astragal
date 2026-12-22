@@ -50,6 +50,10 @@ tab summaries and suggestions are off by default.
 - Cmd+Q asks before quitting (every terminal session ends with the app): a "Quit Astragal?"
   sheet opens on the main window, and Quit or a second Cmd+Q quits. Quit Astragal in the app menu,
   clicked with the mouse, quits at once (macOS)
+- Check for Updates… in the menu bar icon's right-click menu (and in the app menu on macOS)
+  looks for a newer release. It downloads and installs it, then restarts Astragal, only after
+  you choose Install and Restart (on Windows, an Astragal started with `-e` closes instead of
+  restarting, so the command does not run again). There is no automatic check
 - Inline images: `imgcat` (iTerm2's inline image protocol) and SIXEL output are drawn in
   the terminal. See [Inline images](#inline-images)
 - Mouse integration toggle: the mouse button next to `+` in the tab bar of the main
@@ -704,6 +708,12 @@ repository, and the build fails up front, naming the missing one, if any of them
 missing (the tauri CLI would otherwise skip signing or notarizing the app without an
 error).
 
+Check for Updates… needs every release signed with the updater key: the
+`TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets, whose public half
+is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`. The build stops if either secret is
+missing. Before publishing, the workflow verifies both platforms' update files against that
+public key and attaches `latest.json`, which the app reads from the latest release.
+
 The Homebrew cask (cyberneura/homebrew-tap) updates itself hourly from the latest
 release, so it can take up to an hour for a new version to show up in `brew`. winget is
 not updated by the workflow: after the release is published, run `pnpm winget:submit`
@@ -714,7 +724,8 @@ on a Mac to open the pull request to microsoft/winget-pkgs; see [docs/winget.md]
 `THIRD-PARTY-NOTICES.txt` lists the licenses of the libraries bundled into the app: every
 Rust crate compiled into the macOS and Windows binaries, and the npm packages named in
 `dependencies` in `package.json` (they bring no further runtime packages of their own). It is
-compiled into the app and shown by "Third-Party Licenses" in the tray menu. Regenerate it
+compiled into the app and shown by "Third-Party Licenses" in the tray menu (and in the app menu
+on macOS). Regenerate it
 after adding or updating a dependency; the Rust tests fail if a direct dependency is missing
 from it.
 
