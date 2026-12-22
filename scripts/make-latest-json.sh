@@ -92,7 +92,7 @@ const entry = (file, suffix) => {
   // The plugin refuses an update whose trusted comment has a version: that differs from latest.json's
   // version, and with requireSignedVersion also one without version: (latest.json itself is not
   // signed, so without it an older signed build could be offered as a newer version). The tauri-cli
-  // bundler adds it from 2.12 on.
+  // bundler adds it from 2.11.5 on.
   const signedVersion = trusted
     .toString("utf8")
     .split("\t")

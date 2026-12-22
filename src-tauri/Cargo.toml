@@ -38,9 +38,9 @@ shlex = "1"
 dirs = "6"
 auto-launch = "0.5"
 tauri-plugin-dialog = "2"
-# Check for Updates… (update.rs). 2.13 and later need tauri 2.12. The OS's TLS like reqwest below
-# instead of the default rustls + ring; no `zip`, which only reads the old zipped update format
-tauri-plugin-updater = { version = "~2.12.0", default-features = false, features = ["native-tls", "system-proxy"] }
+# Check for Updates… (update.rs). The OS's TLS like reqwest below instead of the default rustls +
+# ring; no `zip`, which only reads the old zipped update format
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
 # Ask AI (ai.rs). Matches the version tauri already pulls in, and uses the OS's TLS
 # (Security.framework on macOS, SChannel on Windows)
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
