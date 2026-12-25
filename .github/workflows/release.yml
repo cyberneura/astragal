@@ -201,6 +201,9 @@ jobs:
       - name: Test the tab tooltip placement
         run: pnpm test:tooltip
 
+      - name: Test the WebGL renderer assignment and inline image tiles
+        run: pnpm test:renderers
+
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 

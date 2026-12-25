@@ -32,6 +32,7 @@ Japanese stays only where it is data: test inputs for CJK width, full-width text
 | `src/remote-drop.ts` / `src-tauri/src/remote_drop.rs` | Dropping files onto a tab running ssh to send them with scp (drop zone and confirmation dialog / interpreting the ssh argv and building scp arguments) |
 | `src/mouse-integration.ts` / `src/mouse-gate.ts` / `src-tauri/src/mouse_integration.rs` | Mouse integration ON / OFF (tab bar button, View menu, tray menu / the gatekeeper that stops xterm's mouse reports / app-wide state and menu check marks) |
 | `src/pane-layout.ts` | Split panes: the grid size from the breakpoints and which session goes in which slot (pure; tested by `pnpm test:panes`). `tabs.ts` applies it to the DOM |
+| `src/visible-renderers.ts` / `src/webgl.ts` | Drawing with WebGL: which terminals get it (pure; tested by `pnpm test:renderers`) / turning the xterm addon on and off for one terminal |
 | `src/search.ts` / `src/search-long-lines.ts` | The Cmd+F search bar (xterm-addon-search). One per window; it searches the active tab / keeps the addon fast on lines that wrap over thousands of rows |
 | `src/main.ts` / `src/small.ts` | Entry points for the main window / the popover |
 | `src/about.ts` / `src/built.ts` / `src-tauri/src/about.rs` | The window opened from About in the tray menu. Shows the build time in local time below the version (`built_at` / `zone` from `app_info`; the line is formatted in `built.ts`) |
@@ -211,8 +212,8 @@ straight to the pty for vim and the like.
 so when the prompt returns to the same position new output is not searchable. `createSearchAddon`
 works around this by calling the private `_destroyLinesCache` on every write.
 
-The scrollback is 10,000 rows (`terminal.ts`). The DOM renderer only has elements for the rows on screen, so it does
-not add DOM. The addon is what limits it: it is quadratic in the rows of one wrapped line (a 4,000-row line took over
+The scrollback is 10,000 rows (`terminal.ts`). Both renderers only draw the rows on screen, so it does not cost
+drawing time. The addon is what limits it: it is quadratic in the rows of one wrapped line (a 4,000-row line took over
 50 s to search in headless Chromium), so `speedUpLongLines` replaces its private `_findInLine` for plain searches in
 the normal buffer (`pnpm test:search` compares the matches with the original addon). `HIGHLIGHT_LIMIT` stays far below the scrollback
 because the cost of highlights is quadratic too. Recheck both when moving to `@xterm/addon-search`.
@@ -253,6 +254,32 @@ because the cost of highlights is quadratic too. Recheck both when moving to `@x
   On 2026-12-05 growing to 2 x 2 and back, click / keyboard focus, background tabs, empty panes, Cmd+T and closing
   were checked there in Chrome.
   **Not yet verified on a real machine**
+
+## Drawing with WebGL
+
+Terminals are drawn with `xterm-addon-webgl` (0.16.0, the last version for the legacy `xterm` 5.x), with xterm's DOM
+renderer as the fallback. Design premises:
+
+- **Only the visible terminals and the 4 hidden most recently hold a WebGL context** (`VisibleRenderers`). A webview has
+  16 at most, and past that the browser takes the oldest away, which can be the one on screen. Attaching on every tab
+  switch instead took about 30 ms per switch in WKWebView (3 ms when kept)
+- Detaching must call `loseContext()`: a context otherwise counts towards the 16 until garbage collection.
+  `renderers.release` must run before `terminal.dispose()`: the addon puts the DOM renderer back while detaching, which
+  throws on a disposed terminal
+- The two renderers give different character widths: the DOM uses the font's own, WebGL whole device pixels, so it also
+  changes between displays with different scales. Whatever changes the width must be followed by a fit: a renderer
+  switch, and moving to another display (`watchPixelRatio`; the ResizeObserver does not notice it, and about 5 columns
+  were cut off going from 1x to 2x). `roundCellWidth` makes WebGL round to the nearest pixel instead of down
+- When the context is lost, the terminal goes back to the DOM at once, instead of after the addon's 3-second wait.
+  It gets WebGL again when it is next shown or when the window becomes visible, not immediately, so a broken GPU cannot
+  cause a loop
+- WebGL is not used when it would run in software (`failIfMajorPerformanceCaveat`) or on WebKit before Safari 16, which
+  draws the addon's output wrongly. The addon's own check for that looks for "Safari" in the user agent, which
+  WKWebView does not have
+- `webgl-fixes.ts` patches the addon's private renderer for drawing bugs of 0.16 (rows missing after a resize that keeps
+  the number of cells, cursor misplaced or lost while scrolled back, old backgrounds left after switching to an empty
+  alternate buffer). The reasons are in its comments. Recheck them when moving to `@xterm/*`
+- `.xterm-rows` exists only with the DOM renderer. Read text from `terminal.buffer`, not from the DOM
 
 ## Mouse integration ON / OFF (CYBERNEURA-DEV-1262)
 
@@ -315,8 +342,11 @@ Protocol (OSC 1337, emitted by imgcat) and SIXEL. This repository uses the unsco
 `xterm` / `xterm-addon-*` throughout, so `@xterm/addon-image` cannot be used (it requires the `Terminal`
 from a different package). Switch it over together when migrating to `@xterm/*` in one go.
 
-- The addon draws images on its own canvas overlaid on `.xterm-screen`, so the renderer can stay the
-  default DOM one (no canvas / webgl addon needed)
+- The addon draws images on its own canvas overlaid on `.xterm-screen`, so it works with both the WebGL and the
+  DOM renderer. It wraps xterm's `setRenderer` and puts its canvas back on top after the renderer changes
+- `keepImageTiles` (`image-tiles.ts`, tested by `pnpm test:renderers`) patches the addon's private renderer: after the
+  character width changes (renderer, display or font size) it could count one column too many and scramble every row of
+  an image but the first
 - **If `size=` does not match the actual byte count, the image is silently dropped** (the addon's base64 decoder
   decides by the declared size). imgcat sends the `wc -c` value, so it matches. Take care when trying it by hand
 - The pty delivers 4096 bytes at a time (the reader thread in `lib.rs`), but xterm's parser assembles OSC across

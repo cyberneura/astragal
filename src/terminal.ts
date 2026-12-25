@@ -8,6 +8,7 @@ import { FitAddon } from "xterm-addon-fit";
 import { ImageAddon } from "xterm-addon-image";
 import type { SearchAddon } from "xterm-addon-search";
 import { Unicode11Addon } from "xterm-addon-unicode11";
+import { keepImageTiles, scaleImage } from "./image-tiles";
 import { enableLinks } from "./links";
 import { attachMouseIntegration } from "./mouse-integration";
 import { IS_WINDOWS } from "./platform";
@@ -237,7 +238,9 @@ export async function startSession(
 
   const fitAddon = new FitAddon();
   terminal.loadAddon(fitAddon);
-  terminal.loadAddon(createImageAddon());
+  const images = createImageAddon();
+  terminal.loadAddon(images);
+  keepImageTiles(images, scaleImage);
   const search = createSearchAddon(terminal);
   const links = enableLinks(terminal);
 
@@ -388,8 +391,8 @@ export function writeConfigWarning(session: Session, config: AppConfig): void {
 /**
  * Inline images (iTerm2 Inline Image Protocol from imgcat, and SIXEL).
  *
- * Images are drawn on a canvas overlaid separately from xterm's rendering, so the renderer (the default DOM)
- * can stay as is. The addon keeps images as RGBA, so the limit per tab is
+ * Images are drawn on a canvas overlaid separately from xterm's rendering, so they work with both the WebGL and
+ * the DOM renderer. The addon keeps images as RGBA, so the limit per tab is
  * storageLimit (MB); beyond it the oldest are discarded and placeholders are shown instead.
  * The default 128 MB starts to matter as tabs increase, so it is lowered.
  *

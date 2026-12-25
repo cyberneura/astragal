@@ -372,7 +372,8 @@ html, body {
 
 .terminal-container .xterm {
   height: 100%;
-  padding: 4px;
+  /* The sides line up with the text of the tab summary bar. The fit addon subtracts this, whole pixels only */
+  padding: 8px 12px;
 }
 
 /* xterm.css paints the background #000, so restore the terminal's color.
