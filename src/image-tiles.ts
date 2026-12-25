@@ -30,8 +30,13 @@ export function keepImageTiles(addon: unknown, scale: (image: unknown, width: nu
       return;
     }
     const columns = Math.ceil(spec.orig.width / spec.origCellSize.width);
-    if (Math.ceil(spec.actual.width / width) > columns) {
-      spec.actual = scale(spec.orig, Math.floor(columns * width), spec.actual.height);
+    // Checked with the addon's own division: 568 / (1136 / 118) comes out just above 59 and would count as 60 columns
+    let fitting = spec.actual.width;
+    while (Math.ceil(fitting / width) > columns) {
+      fitting--;
+    }
+    if (fitting !== spec.actual.width) {
+      spec.actual = scale(spec.orig, fitting, spec.actual.height);
     }
   };
 }

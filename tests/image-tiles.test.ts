@@ -31,6 +31,21 @@ test("the number of columns stays the printed one at every character width", () 
   }
 });
 
+test("rounding errors do not add a column at the widths the DOM renderer produces", () => {
+  // The DOM renderer's character width is a whole number of pixels divided by the number of columns
+  for (let terminal = 20; terminal <= 240; terminal++) {
+    for (const wanted of [7.8125, 8.4, 9.63]) {
+      const renderer = setup();
+      const width = Math.round(terminal * wanted) / terminal;
+      for (let columns = 1; columns <= terminal; columns++) {
+        const spec: any = { orig: { width: columns * 10 }, origCellSize: { width: 10 }, actualWidth: 10 };
+        renderer._rescaleImage(spec, width);
+        assert.equal(Math.ceil(spec.actual.width / width), columns, `${columns} of ${terminal} columns at ${width}`);
+      }
+    }
+  }
+});
+
 test("the whole original is scaled, so no edge is cut off", () => {
   const renderer = setup();
   const spec: any = { orig: { width: 150 }, origCellSize: { width: 10 }, actualWidth: 10 };
