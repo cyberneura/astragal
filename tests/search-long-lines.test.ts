@@ -194,6 +194,24 @@ test("does not read past the last row when the scrollback is full", () => {
   addon._destroyLinesCache();
 });
 
+test("stops when one line without a line break fills the whole scrollback", () => {
+  const addon = new SearchAddon();
+  speedUpLongLines(addon);
+  const terminal = terminalOf(["x".repeat(25) + "needle"]);
+  const { active } = terminal.buffer;
+  const { getLine } = active;
+  let calls = 0;
+  getLine(0).isWrapped = true;
+  active.getLine = (y: number) => {
+    assert.ok(++calls < 1000, "keeps going around the buffer");
+    return getLine(y % active.length);
+  };
+  addon.activate(terminal);
+  assert.equal(addon._find("needle", 0, 0, {}).row, 2);
+  assert.equal(addon._find("zz", 0, 0, {}), undefined);
+  addon._destroyLinesCache();
+});
+
 test("the work grows linearly with the length of a wrapped line", (t) => {
   const lowerCase = t.mock.method(String.prototype, "toLowerCase");
   const work = (rows: number, text: string) => {

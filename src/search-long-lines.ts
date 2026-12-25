@@ -21,17 +21,23 @@ interface Match {
   size: number;
 }
 
+interface Buffer {
+  type: string;
+  length: number;
+  getLine(y: number): { isWrapped: boolean } | undefined;
+}
+
 /** The private parts of xterm-addon-search 0.13 used here */
 interface Internals {
   _terminal?: {
     cols: number;
-    buffer: { active: { type: string; length: number; getLine(y: number): { isWrapped: boolean } | undefined } };
+    buffer: { active: Buffer };
   };
   _linesCache?: LineCacheEntry[];
   _findInLine(term: string, position: Position, options?: FindOptions, reverse?: boolean): Match | undefined;
   _bufferColsToStringOffset(row: number, cols: number): number;
   _stringLengthToBufferSize(row: number, length: number): number;
-  _translateBufferLineToStringWithWrap(row: number, trimRight: boolean): LineCacheEntry;
+  _translateBufferLineToStringWithWrap(this: unknown, row: number, trimRight: boolean): LineCacheEntry;
 }
 
 /** A line with all its wrapped rows (head to end) */
@@ -70,24 +76,25 @@ export function speedUpLongLines(search: SearchAddon): void {
   // The line searched last. The addon drops its cache array whenever the text may have changed
   const lastLine = new WeakMap<LineCacheEntry[], Line>();
 
-  // Once the scrollback is full, xterm's getLine goes around: the row after the last one is row 0. If that
-  // is the rest of a trimmed line, the addon takes it for a continuation of the last line
-  function translate(head: number, rows: number): LineCacheEntry {
-    const [text, rowOffsets] = addon._translateBufferLineToStringWithWrap(head, true);
-    const count = rows - head;
-    return rowOffsets.length > count ? [text.slice(0, rowOffsets[count]), rowOffsets.slice(0, count)] : [text, rowOffsets];
+  // Once the scrollback is full, xterm's getLine goes around: the row after the last one is row 0. The
+  // addon would take a trimmed line there for a continuation of the last line, and would never stop if
+  // one line fills the whole buffer
+  function translate(head: number, buffer: Buffer): LineCacheEntry {
+    const getLine = (y: number) => (y < buffer.length ? buffer.getLine(y) : undefined);
+    const bounded = { _terminal: { buffer: { active: { getLine } } } };
+    return addon._translateBufferLineToStringWithWrap.call(bounded, head, true);
   }
 
-  function lineAt(row: number, cache: LineCacheEntry[], rows: number, isWrapped: (row: number) => boolean): Line {
+  function lineAt(row: number, cache: LineCacheEntry[], buffer: Buffer): Line {
     const last = lastLine.get(cache);
     if (last && row >= last.head && row <= last.end) {
       return last;
     }
     let head = row;
-    while (head > 0 && isWrapped(head)) {
+    while (head > 0 && buffer.getLine(head)?.isWrapped) {
       head--;
     }
-    const [text, rowOffsets] = (cache[head] ??= translate(head, rows));
+    const [text, rowOffsets] = (cache[head] ??= translate(head, buffer));
     const line = { head, end: head + rowOffsets.length - 1, text, rowOffsets };
     lastLine.set(cache, line);
     return line;
@@ -108,14 +115,13 @@ export function speedUpLongLines(search: SearchAddon): void {
     if (row >= buffer.length) {
       return undefined;
     }
-    const isWrapped = (y: number) => buffer.getLine(y)?.isWrapped ?? false;
-    if (reverse && row > 0 && isWrapped(row)) {
+    if (reverse && row > 0 && buffer.getLine(row)?.isWrapped) {
       // The caller goes up row by row and searches the line when it gets to its first row
       position.startCol += cols;
       return undefined;
     }
 
-    const line = lineAt(row, cache, buffer.length, isWrapped);
+    const line = lineAt(row, cache, buffer);
     const { head, rowOffsets, miss } = line;
     const col = position.startCol + (row - head) * cols;
     const caseSensitive = options.caseSensitive ?? false;
