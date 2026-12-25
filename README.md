@@ -44,6 +44,7 @@ tab summaries and suggestions are off by default.
   the main window and the popover. Enter / Shift+Enter (or Cmd+G / Cmd+Shift+G) jump to
   the next / previous match, and Esc closes the search bar. Text selected in the terminal
   becomes the search term when the bar opens
+- Each tab keeps the last 10,000 lines of scrollback (a wrapped line counts once per screen row)
 - Cmd+K clears the active tab's screen and scrollback, keeping the line you are typing
   (the same as Clear Buffer in iTerm2). It does nothing while a full-screen program such
   as vim or less is showing; the scrollback is still there once you leave it
@@ -740,6 +741,7 @@ pnpm notices
 cd src-tauri && cargo test
 pnpm exec tsc --noEmit
 pnpm test:mouse
+pnpm test:search
 pnpm test:command-suggest
 pnpm test:panes
 ```

@@ -2,6 +2,7 @@ import type { Terminal } from "xterm";
 import { SearchAddon } from "xterm-addon-search";
 import type { ISearchOptions } from "xterm-addon-search";
 import { IS_WINDOWS, shortcutLabel } from "./platform";
+import { speedUpLongLines } from "./search-long-lines";
 import type { Session } from "./terminal";
 
 // ── Terminal Search (Cmd+F) ──────────────────────────────────────────────────
@@ -11,9 +12,12 @@ import type { Session } from "./terminal";
 // Each window runs in its own JS context, so the state is kept in module variables.
 
 /**
- * Highlight limit. Beyond it the count can only be shown as "limit+" (resultIndex arrives as -1).
+ * Highlight limit. The addon highlights from the oldest match, so beyond the limit the newest ones get
+ * no color until selected and the count can only be shown as "limit+" (resultIndex arrives as -1 for those).
+ * Each highlight keeps a marker that is updated on every trimmed line, and clearing them is quadratic:
+ * at 10,000 a keystroke blocks for over 0.5 s.
  */
-const HIGHLIGHT_LIMIT = 1000;
+const HIGHLIGHT_LIMIT = 3000;
 
 /** Colors must be #RRGGBB (an addon restriction) */
 const SEARCH_OPTIONS: ISearchOptions = {
@@ -38,6 +42,7 @@ const SEARCH_OPTIONS: ISearchOptions = {
  */
 export function createSearchAddon(terminal: Terminal): SearchAddon {
   const search = new SearchAddon({ highlightLimit: HIGHLIGHT_LIMIT });
+  speedUpLongLines(search);
   terminal.loadAddon(search);
   terminal.onWriteParsed(() => destroyLinesCache(search));
   return search;
@@ -276,7 +281,7 @@ function showCount(session: Session, index: number, total: number, searched: boo
   } else if (total === 0) {
     count.textContent = "No results";
   } else if (index >= 0) {
-    count.textContent = `${index + 1} of ${total}`;
+    count.textContent = `${index + 1} of ${total}${total >= HIGHLIGHT_LIMIT ? "+" : ""}`;
   } else if (total >= HIGHLIGHT_LIMIT) {
     count.textContent = `${HIGHLIGHT_LIMIT}+ matches`;
   } else {
