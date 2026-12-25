@@ -186,6 +186,9 @@ jobs:
       - name: Test the mouse integration toggle
         run: pnpm test:mouse
 
+      - name: Test searching long wrapped lines
+        run: pnpm test:search
+
       - name: Test the Settings window helpers
         run: pnpm test:settings
 

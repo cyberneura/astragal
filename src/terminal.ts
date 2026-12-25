@@ -224,6 +224,8 @@ export async function startSession(
     fontSize: config.font.size,
     theme: { ...DEFAULT_THEME, ...config.theme } as ITheme,
     allowTransparency: true,
+    // The cells take 12 bytes each, allocated as output arrives (24 MB for 10,000 rows of 200 columns)
+    scrollback: 10_000,
     smoothScrollDuration: 0,
     // terminal.unicode is treated as a proposed API; without this its getter throws
     allowProposedApi: true,

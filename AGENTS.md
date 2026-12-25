@@ -32,7 +32,7 @@ Japanese stays only where it is data: test inputs for CJK width, full-width text
 | `src/remote-drop.ts` / `src-tauri/src/remote_drop.rs` | Dropping files onto a tab running ssh to send them with scp (drop zone and confirmation dialog / interpreting the ssh argv and building scp arguments) |
 | `src/mouse-integration.ts` / `src/mouse-gate.ts` / `src-tauri/src/mouse_integration.rs` | Mouse integration ON / OFF (tab bar button, View menu, tray menu / the gatekeeper that stops xterm's mouse reports / app-wide state and menu check marks) |
 | `src/pane-layout.ts` | Split panes: the grid size from the breakpoints and which session goes in which slot (pure; tested by `pnpm test:panes`). `tabs.ts` applies it to the DOM |
-| `src/search.ts` | The Cmd+F search bar (xterm-addon-search). One per window; it searches the active tab |
+| `src/search.ts` / `src/search-long-lines.ts` | The Cmd+F search bar (xterm-addon-search). One per window; it searches the active tab / keeps the addon fast on lines that wrap over thousands of rows |
 | `src/main.ts` / `src/small.ts` | Entry points for the main window / the popover |
 | `src/about.ts` / `src/built.ts` / `src-tauri/src/about.rs` | The window opened from About in the tray menu. Shows the build time in local time below the version (`built_at` / `zone` from `app_info`; the line is formatted in `built.ts`) |
 | `src/settings.ts` / `src/settings-fields.ts` / `src-tauri/src/settings.rs` | The Settings window (form, pure helpers / reading, writing and validating the settings file) |
@@ -210,6 +210,12 @@ straight to the pty for vim and the like.
 `xterm-addon-search` 0.13 discards its line text cache only on cursor moves,
 so when the prompt returns to the same position new output is not searchable. `createSearchAddon`
 works around this by calling the private `_destroyLinesCache` on every write.
+
+The scrollback is 10,000 rows (`terminal.ts`). The DOM renderer only has elements for the rows on screen, so it does
+not add DOM. The addon is what limits it: it is quadratic in the rows of one wrapped line (a 4,000-row line took over
+50 s to search in headless Chromium), so `speedUpLongLines` replaces its private `_findInLine` for plain searches in
+the normal buffer (`pnpm test:search` compares the matches with the original addon). `HIGHLIGHT_LIMIT` stays far below the scrollback
+because the cost of highlights is quadratic too. Recheck both when moving to `@xterm/addon-search`.
 
 ## Split panes (CYBERNEURA-DEV-1477)
 
