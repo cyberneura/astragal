@@ -47,6 +47,8 @@ import {
   slotsOf,
 } from "./pane-layout";
 import type { Direction, Grid, Layout, Slot } from "./pane-layout";
+import { VisibleRenderers } from "./visible-renderers";
+import { attachWebgl, roundCellWidth } from "./webgl";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -118,6 +120,13 @@ let layout: Layout = { slots: new Map(), focused: slotAt(0, 0) };
 /** A frame per slot (the dividers when split, the empty pane's hint and click target) */
 const panes = new Map<Slot, HTMLDivElement>();
 let startingTarget: TabCreationTarget | undefined;
+const renderers = new VisibleRenderers(attachWebgl, (terminal) => {
+  const tab = groups.flat().find((t) => t.session.terminal === terminal);
+  if (tab) {
+    // Not fitLater: a frame drawn before the fit would cut off the last columns
+    fitNow(tab);
+  }
+});
 
 const ARROW_DIRECTIONS: Record<string, Direction> = {
   ArrowLeft: "left",
@@ -477,6 +486,7 @@ function render(): void {
     tab.element.style.display = "block";
     fitLater(tab);
   }
+  syncRenderers();
 
   // The search bar etc. appear at the corner of the focused pane (styles.css uses --pane-*)
   const rect = slotRect(layout.focused, grid);
@@ -500,6 +510,18 @@ function render(): void {
     syncAgentChat();
     syncTabSummaryWithActiveTab();
   }
+}
+
+function syncRenderers(): void {
+  const visible = groups.flat().filter((tab) => slotOfSession(tab.session.id) !== undefined);
+  renderers.sync(visible.map((tab) => tab.session.terminal));
+}
+
+/** Give WebGL back to visible terminals that lost it. Called when the window is shown */
+function restoreRenderers(): void {
+  renderers.forgetLost();
+  syncRenderers();
+  activeGroup?.forEach(fitLater);
 }
 
 /** Create the frame for each grid slot and mark its state with classes */
@@ -700,11 +722,30 @@ function touchMru(tabId: number): void {
  */
 function fitLater(tab: TerminalTab): void {
   setTimeout(() => {
-    if (slotOfSession(tab.session.id) === undefined) {
-      return;
+    if (slotOfSession(tab.session.id) !== undefined) {
+      fitNow(tab);
     }
-    fitSession(tab.session);
   }, 10);
+}
+
+function fitNow(tab: TerminalTab): void {
+  roundCellWidth(tab.session.terminal, renderers.has(tab.session.terminal));
+  fitSession(tab.session);
+}
+
+/**
+ * Refit when the window moves to a display with another scale. The area keeps its size, so the ResizeObserver
+ * is silent, but WebGL's character width changes and the last columns would be cut off.
+ */
+function watchPixelRatio(): void {
+  window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener(
+    "change",
+    () => {
+      activeGroup?.forEach(fitLater);
+      watchPixelRatio();
+    },
+    { once: true },
+  );
 }
 
 async function closeTab(tabId: number) {
@@ -752,6 +793,7 @@ async function closeTab(tabId: number) {
     focusActive();
   }
 
+  renderers.release(tab.session.terminal);
   await closeSession(tab.session);
 }
 
@@ -1143,6 +1185,13 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
   render();
   // The area's height changes not only with the window size but also when the summary bar is shown or hidden
   new ResizeObserver(relayout).observe(ui.terminalsContainer);
+  watchPixelRatio();
+  // Sleep can take the WebGL contexts away. With a single tab nothing else would bring them back
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      restoreRenderers();
+    }
+  });
 
   // Requests that arrived after startup. They are sent before the show signal (window-shown),
   // so reserving a start here synchronously with createTab prevents an empty tab from being added
@@ -1184,7 +1233,11 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
   // happens before this subscription and does not arrive, but the createTab above plays the same role).
   // Even if subscribing fails, tabs can be created with Cmd+T, so initialization is not stopped.
   try {
-    await getCurrentWebviewWindow().listen("window-shown", refillIfEmpty);
+    await getCurrentWebviewWindow().listen("window-shown", () => {
+      // visibilitychange is not reliable when macOS shows a hidden window again
+      restoreRenderers();
+      refillIfEmpty();
+    });
   } catch (e) {
     console.error("Failed to subscribe to the window-shown event:", e);
   }
