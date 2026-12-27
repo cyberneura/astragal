@@ -344,8 +344,7 @@ fn shell_command(
     // The cwd of a GUI launch is /, so it cannot be used as the terminal's starting directory.
     if let Some(dir) = launch
         .and_then(|launch| launch.cwd.clone())
-        // A shell given as a relative path is looked up from the directory it starts in
-        .or(start_dir.filter(|_| program.is_absolute() || program.components().count() == 1))
+        .or(start_dir.filter(|_| start_dir::found_from_anywhere(&program, cmd.get_env("PATH"))))
         .or_else(dirs::home_dir)
     {
         cmd.cwd(dir);
@@ -406,19 +405,22 @@ struct SourceTab {
 /// The directory of `source`, for `terminal.new_tab_directory: current`. `None` starts in the home
 /// directory
 fn source_directory(app: &AppHandle, source: SourceTab) -> Option<std::path::PathBuf> {
-    // While ssh runs, what the tab reports can be a directory of the server
-    let remote = running_command(app.clone(), source.tab_id)
-        .ok()?
-        .and_then(|command| command.name)
-        .is_some_and(|name| start_dir::reports_another_host(&name));
+    let foreground = match running_command(app.clone(), source.tab_id).ok()? {
+        None => start_dir::Foreground::Shell,
+        Some(foreground::RunningCommand { name: Some(name) })
+            if start_dir::reports_another_host(&name) =>
+        {
+            start_dir::Foreground::Remote
+        }
+        Some(_) => start_dir::Foreground::Command,
+    };
     let shell_pid = {
         let app_state = app.state::<AppState>();
         let sessions = app_state.sessions.lock().ok()?;
         sessions.get(source.tab_id as usize)?.as_ref()?.shell_pid
     };
-    start_dir::resolve(source.directory.filter(|_| !remote).as_deref(), || {
-        shell_pid.and_then(start_dir::process_directory)
-    })
+    let shell_directory = shell_pid.and_then(start_dir::process_directory);
+    start_dir::resolve(source.directory.as_deref(), shell_directory, foreground)
 }
 
 #[tauri::command]

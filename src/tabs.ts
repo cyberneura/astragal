@@ -209,10 +209,11 @@ export function createTab(launch?: LaunchInfo): Promise<void> {
 
 /**
  * The tab a new one is opened from. With an empty pane focused (a click on it moves the focus there first),
- * that is the tab used last
+ * that is the tab of the group used last
  */
 function sourceSession(): Session | undefined {
-  return (activeTab() ?? findTab(mruOrder[0]))?.session;
+  const lastUsed = mruOrder.map(findTab).find((tab) => tab && groupOf(tab) === activeGroup);
+  return (activeTab() ?? lastUsed)?.session;
 }
 
 async function openTab(target: TabCreationTarget, launch?: LaunchInfo, source?: Session): Promise<void> {
