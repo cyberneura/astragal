@@ -34,6 +34,7 @@ Japanese stays only where it is data: test inputs for CJK width, full-width text
 | `src/pane-layout.ts` | Split panes: the grid size from the breakpoints and which session goes in which slot (pure; tested by `pnpm test:panes`). `tabs.ts` applies it to the DOM |
 | `src/visible-renderers.ts` / `src/webgl.ts` | Drawing with WebGL: which terminals get it (pure; tested by `pnpm test:renderers`) / turning the xterm addon on and off for one terminal |
 | `src/search.ts` / `src/search-long-lines.ts` | The Cmd+F search bar (xterm-addon-search). One per window; it searches the active tab / keeps the addon fast on lines that wrap over thousands of rows |
+| `src/close-question.ts` / `src/close-confirm.ts` / `src-tauri/src/foreground.rs` | The question before closing a busy tab (what to ask, pure; tested by `pnpm test:close` / the dialog / the pty's foreground command) |
 | `src/main.ts` / `src/small.ts` | Entry points for the main window / the popover |
 | `src/about.ts` / `src/built.ts` / `src-tauri/src/about.rs` | The window opened from About in the tray menu. Shows the build time in local time below the version (`built_at` / `zone` from `app_info`; the line is formatted in `built.ts`) |
 | `src/settings.ts` / `src/settings-fields.ts` / `src-tauri/src/settings.rs` | The Settings window (form, pure helpers / reading, writing and validating the settings file) |
@@ -217,6 +218,21 @@ drawing time. The addon is what limits it: it is quadratic in the rows of one wr
 50 s to search in headless Chromium), so `speedUpLongLines` replaces its private `_findInLine` for plain searches in
 the normal buffer (`pnpm test:search` compares the matches with the original addon). `HIGHLIGHT_LIMIT` stays far below the scrollback
 because the cost of highlights is quadratic too. Recheck both when moving to `@xterm/addon-search`.
+
+## Asking before a busy tab closes (CYBERNEURA-DEV-1663)
+
+× and Cmd+W go through `requestCloseTab` in `tabs.ts`; `closeTab` disposes without asking and is what the shell's
+exit uses. A new user action that closes a tab must call `requestCloseTab`.
+
+- A command is running when the pty's foreground process group is not the shell's own (`foreground.rs`). A tab opened
+  with `-e` always counts until it exits, since its shell usually replaces itself with the command. Not seen:
+  background jobs, shell builtins such as `read`, a program started with `exec` (OSC 133 could tell, but would then
+  ask at every prompt after `exec zsh`, which no longer emits it), and anything on Windows (ConPTY), where only the chat is checked
+- The dialog keeps the id of the tab it asks about, and `closeTab` dismisses it when that tab goes away
+- It is a modal `<dialog>`, but keydown still bubbles to `document`, so the key handlers in `tabs.ts` return while
+  `isCloseConfirmOpen()`. Cmd+W is still swallowed there, or it would reach Close Window in the app menu
+- Focus is on the dialog and not on Close, so a space typed for the shell does not press it. Enter closes the tab
+- **Not yet verified on a real machine**
 
 ## Split panes (CYBERNEURA-DEV-1477)
 

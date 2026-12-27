@@ -48,6 +48,10 @@ tab summaries and suggestions are off by default.
 - Cmd+K clears the active tab's screen and scrollback, keeping the line you are typing
   (the same as Clear Buffer in iTerm2). It does nothing while a full-screen program such
   as vim or less is showing; the scrollback is still there once you leave it
+- Closing a tab (Cmd+W or ×) asks first when a command is still running in it (`"vim" is still
+  running. Close this tab?`), or when its agent chat is answering or has queued messages. A tab
+  waiting at the shell prompt closes at once. Turn it off with `terminal.confirm_close: false`.
+  On Windows only the agent chat is checked, since the running command cannot be detected
 - Cmd+Q asks before quitting (every terminal session ends with the app): a "Quit Astragal?"
   sheet opens on the main window, and Quit or a second Cmd+Q quits. Quit Astragal in the app menu,
   clicked with the mouse, quits at once (macOS)
@@ -319,6 +323,9 @@ terminal:
   # A shell that exits before you type anything in that tab keeps its tab either
   # way, so a shell that fails to start stays readable.
   close_on_exit: true
+  # Ask before closing a tab where a command is still running, or whose agent chat
+  # is answering or has queued messages.
+  confirm_close: true
 
 # Global hotkeys. Set an empty string to disable one.
 hotkeys:

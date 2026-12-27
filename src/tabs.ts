@@ -1,4 +1,4 @@
-import { closeAgentChat, syncAgentChat } from "./chat/pane";
+import { agentChatActivity, closeAgentChat, syncAgentChat } from "./chat/pane";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
@@ -25,6 +25,9 @@ import {
 import { IS_WINDOWS, shortcutLabel } from "./platform";
 import { closeAi, initAi, openAi, syncAiWithActiveTab } from "./ai";
 import { cancelCommandSuggest } from "./command-suggest";
+import { askToClose, dismissCloseConfirm, initCloseConfirm, isCloseConfirmOpen } from "./close-confirm";
+import { closeQuestion } from "./close-question";
+import type { RunningCommand } from "./close-question";
 import { initRemoteDrop } from "./remote-drop";
 import {
   initTabSummary,
@@ -106,6 +109,8 @@ let lastCreationTarget: TabCreationTarget | undefined;
  * pending_launches at startup and via the event, so it is opened only once
  */
 const handledLaunches = new Set<number>();
+/** Tabs being checked for a running command before closing (requestCloseTab) */
+const closeChecks = new Set<number>();
 let elements: TabElements;
 let appConfig: AppConfig;
 
@@ -162,7 +167,7 @@ function createTabButton(
   close.textContent = "×";
   close.addEventListener("click", (e) => {
     e.stopPropagation();
-    closeTab(tabId);
+    void requestCloseTab(tabId);
   });
   button.appendChild(close);
 
@@ -748,6 +753,40 @@ function watchPixelRatio(): void {
   );
 }
 
+/**
+ * Close a tab at the user's request (× and Cmd+W), asking first when something is still going on in it.
+ * A tab closed because its shell exited does not come through here.
+ *
+ * The tab is looked up again after the round trip: it may have been closed meanwhile.
+ */
+async function requestCloseTab(tabId: number): Promise<void> {
+  const session = findTab(tabId)?.session;
+  if (!session || isCloseConfirmOpen() || closeChecks.has(tabId)) {
+    return;
+  }
+  if (appConfig.terminal.confirm_close) {
+    closeChecks.add(tabId);
+    const running = session.exited
+      ? null
+      : await invoke<RunningCommand | null>("running_command", { tabId }).catch((e: unknown) => {
+          console.error("Failed to check for a running command:", e);
+          return null;
+        });
+    closeChecks.delete(tabId);
+    const tab = findTab(tabId);
+    if (!tab || isCloseConfirmOpen()) {
+      return;
+    }
+    // The shell may have exited during the round trip (with close_on_exit off, the tab stays)
+    const question = closeQuestion(session.exited ? null : running, agentChatActivity(session));
+    if (question && askToClose(tabId, tab.label.textContent ?? "", question, () => void closeTab(tabId))) {
+      return;
+    }
+  }
+  await closeTab(tabId);
+}
+
+/** Dispose of the tab without asking */
 async function closeTab(tabId: number) {
   const tab = findTab(tabId);
   const group = groupOf(tab);
@@ -755,6 +794,7 @@ async function closeTab(tabId: number) {
     return;
   }
 
+  dismissCloseConfirm(tabId);
   closeAgentChat(tab.session);
   const wasActive = activeTabId === tabId;
   const index = group.indexOf(tab);
@@ -944,6 +984,7 @@ function commitCycle(): void {
  * trigger shell completion. Catch it in the capture phase and stop propagation entirely.
  */
 function handleCycleKeydown(e: KeyboardEvent): void {
+  if (isCloseConfirmOpen()) return;
   if (e.target instanceof Element && e.target.closest("#agent-chat")) return;
   if (e.key !== "Tab" || !e.ctrlKey || e.metaKey || e.altKey) {
     return;
@@ -1007,6 +1048,7 @@ function copySelection(): boolean {
  * `code` (physical position), because with Shift held `key` is a different symbol on each layout.
  */
 function handleWindowsKeydown(e: KeyboardEvent): void {
+  if (isCloseConfirmOpen()) return;
   if (e.target instanceof Element && e.target.closest("#agent-chat")) return;
   // Alt+arrow moves between panes (same as Windows Terminal). When not split, it is passed to the shell
   const paneDirection = ARROW_DIRECTIONS[e.key];
@@ -1078,7 +1120,7 @@ function handleWindowsKeydown(e: KeyboardEvent): void {
       break;
     case "KeyW":
       consume(e);
-      if (activeTabId !== null) closeTab(activeTabId);
+      if (activeTabId !== null) void requestCloseTab(activeTabId);
       break;
     case "KeyF":
       consume(e);
@@ -1106,6 +1148,11 @@ function handleKeydown(e: KeyboardEvent) {
   // (a tty cannot tell Ctrl+Tab from Tab, so even if taken, the shell's key binding still
   // arrives as a plain Tab).
   if (!e.metaKey) {
+    return;
+  }
+  if (isCloseConfirmOpen()) {
+    // Left alone, a repeated Cmd+W would reach Close Window in the app menu
+    if (e.key === "w") e.preventDefault();
     return;
   }
   const paneDirection = ARROW_DIRECTIONS[e.key];
@@ -1141,7 +1188,7 @@ function handleKeydown(e: KeyboardEvent) {
     createTab();
   } else if (e.key === "w") {
     e.preventDefault();
-    if (activeTabId !== null) closeTab(activeTabId);
+    if (activeTabId !== null) void requestCloseTab(activeTabId);
   } else if (e.key >= "1" && e.key <= "9") {
     e.preventDefault();
     selectTabByNumber(parseInt(e.key));
@@ -1166,6 +1213,7 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
   initTabDrag(ui.tabContainer, reorderTab);
   ui.newTabButton.addEventListener("click", () => createTab());
   ui.newTabButton.title = `New tab (${shortcutLabel("⌘T", "Ctrl+Shift+T")})`;
+  initCloseConfirm(focusActive);
   initSearch(ui.terminalsContainer, () => activeTab()?.session);
   initAi(ui.terminalsContainer, config.ai_enabled, () => activeTab()?.session);
   initTabSummary(config.tab_summary, ui.tabContainer.closest("#tab-bar"), () => activeTabId);

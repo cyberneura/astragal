@@ -195,6 +195,9 @@ jobs:
       - name: Test the next-command suggestion checks
         run: pnpm test:command-suggest
 
+      - name: Test the question before closing a tab
+        run: pnpm test:close
+
       - name: Test the build time line of the About window
         run: pnpm test:about
 

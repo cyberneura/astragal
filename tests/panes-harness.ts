@@ -9,7 +9,7 @@ import type { AppConfig } from "../src/terminal";
 
 const config: AppConfig = {
   font: { family: "Menlo, monospace", size: 13 },
-  terminal: { close_on_exit: true },
+  terminal: { close_on_exit: true, confirm_close: true },
   theme: {},
   shell_name: "zsh",
   config_path: "/tmp/config.yaml",
@@ -48,6 +48,9 @@ mockIPC(
         await output(args.tabId, text === "\r" ? `\r\nshell ${args.tabId} $ ` : text);
         return;
       }
+      case "running_command":
+        // window.running = { name: "vim" } makes every tab busy; Cmd+W and × then ask
+        return (window as any).running ?? null;
       default:
         return null;
     }

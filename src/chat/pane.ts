@@ -3,6 +3,7 @@ import { applyChatWidth, attachChatResizer, initialChatWidth, storedChatWidth } 
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { AppConfig, Session } from "../terminal";
+import type { ChatActivity } from "../close-question";
 import { primaryModifierHeld, shortcutLabel } from "../platform";
 import { createProtocol, type ChatAgent } from "./agents.ts";
 import type { ChatHost, ChatProtocol, Item, PermissionDecision, PermissionItem, QuestionItem } from "../../vendor/beckwell-ai-chat/src/types.ts";
@@ -304,6 +305,12 @@ export function syncAgentChat(): void {
     conversations.set(session.id, c); void start(c);
   }
   render();
+}
+/** What closing the tab would interrupt or lose (close-question.ts). Null if the tab has no chat */
+export function agentChatActivity(session: Session): ChatActivity | null {
+  const c = conversations.get(session.id);
+  // A turn the agent refused is neither busy nor back in the queue until `afterIdle` runs
+  return c ? { busy: c.busy || c.inFlight !== null, queued: c.queue.length } : null;
 }
 export function closeAgentChat(session: Session): void {
   const c = conversations.get(session.id); if (!c) return;
