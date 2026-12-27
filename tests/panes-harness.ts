@@ -39,6 +39,7 @@ mockIPC(
       case "pending_launches":
         return [];
       case "create_terminal": {
+        (window as any).lastCreate = args;
         const id = nextId++;
         setTimeout(() => output(id, `\x1b[32mshell ${id}\x1b[0m $ `), 50);
         return id;
@@ -59,6 +60,7 @@ mockIPC(
 );
 
 (window as any).exitShell = (id: number) => emit("terminal-exit", { tab_id: id });
+(window as any).emitOut = output;
 // Stands in for Rust after Settings saves font / theme / panes
 (window as any).applyDisplay = (display: unknown) => emit("display-config-changed", display);
 (window as any).setArea = (width: number, height: number) => {
