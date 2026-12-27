@@ -51,6 +51,13 @@ tab summaries and suggestions are off by default.
 - New tabs start in your home directory, or in the directory of the tab you open them from with
   `terminal.new_tab_directory: current`. From a tab connected with ssh it is the local directory. On
   Windows the directory is known only when the shell reports it (OSC 7)
+- A tab that is not showing gets a dot when its command finishes: blue, or red if the command failed.
+  It gets a yellow dot when a program rings the bell. The dot goes away when you open the tab
+- When Astragal is not in front, or the tab's window is hidden (the popover hides as you click elsewhere),
+  a notification tells about bells and about commands that took 20 seconds or more. Click it to go to the
+  tab. It has the tab's name, the outcome and the time taken, never the command or its output. Change the
+  time, or turn off any of these, under Notifications in Settings or `notifications` in the config file.
+  Commands are followed in zsh, and in shells that print OSC 133 marks; elsewhere only bells work
 - Closing a tab (Cmd+W or ×) asks first when a command is still running in it (`"vim" is still
   running. Close this tab?`), or when its agent chat is answering or has queued messages. A tab
   waiting at the shell prompt closes at once. Turn it off with `terminal.confirm_close: false`.
@@ -331,6 +338,14 @@ terminal:
   confirm_close: true
   # Where a new tab starts: home, or current for the directory of the tab you open it from.
   new_tab_directory: home
+
+notifications:
+  # Dots on tabs that are not showing
+  mark_finished_commands: true
+  mark_bells: true
+  # Notify about commands that took at least this many seconds. 0 turns it off.
+  notify_long_command_seconds: 20
+  notify_bells: true
 
 # Global hotkeys. Set an empty string to disable one.
 hotkeys:

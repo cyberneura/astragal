@@ -16,6 +16,7 @@ with it.
 - [Drop files on an ssh tab to copy them](#drop-files-on-an-ssh-tab-to-copy-them)
 - [Turn the mouse off for vim and tmux](#turn-the-mouse-off-for-vim-and-tmux)
 - [Open a tab from the command line](#open-a-tab-from-the-command-line)
+- [Know when a long command is done](#know-when-a-long-command-is-done)
 - [Keep secrets in 1Password, not in the config file](#keep-secrets-in-1password-not-in-the-config-file)
 - [Update from the menu](#update-from-the-menu)
 
@@ -131,6 +132,21 @@ astragal --working-directory ~/src     # open a new tab in ~/src
 
 Scripts and other tools can open a tab and run a command in it. The tab stays open with the output after the
 command ends. On macOS, the menu bar icon's menu installs the `astragal` command.
+
+## Know when a long command is done
+
+Start a build, go to another tab, and its tab gets a dot when the build is done: blue when it worked, red when it
+failed. A yellow dot means a program rang the bell, as AI agents do when they wait for you.
+
+If you went to another app, a notification tells you instead, for commands that took 20 seconds or more. Click it
+and Astragal shows that tab, also when it is in the popover. The notification says how it ended and how long it
+took; the command and its output are never in it.
+
+```yaml
+notifications:
+  notify_long_command_seconds: 60   # 0 turns command notifications off
+  notify_bells: false
+```
 
 ## Keep secrets in 1Password, not in the config file
 

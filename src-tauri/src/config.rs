@@ -1434,6 +1434,7 @@ mod tests {
 
     #[test]
     fn notifications_are_on_by_default_and_can_be_turned_off_one_by_one() {
+        let parse = |yaml: &str| -> Config { serde_yaml::from_str(yaml).unwrap() };
         let default_config = parse("terminal: {}\n").notifications;
         assert!(default_config.mark_finished_commands && default_config.mark_bells);
         assert!(default_config.notify_bells);
@@ -1451,6 +1452,7 @@ mod tests {
 
     #[test]
     fn a_threshold_beyond_a_day_is_lowered_with_a_warning() {
+        let parse = |yaml: &str| -> Config { serde_yaml::from_str(yaml).unwrap() };
         let mut config = parse("notifications:\n  notify_long_command_seconds: 100000\n");
         let warnings = config.sanitize();
         assert_eq!(config.notifications.notify_long_command_seconds, MAX_NOTIFY_SECS);

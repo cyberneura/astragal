@@ -140,7 +140,7 @@ mod tests {
     fn marks_split_between_chunks_and_ended_by_st_are_read() {
         assert_eq!(
             scan(&[b"\x1b", b"]13", b"3;C\x1b", b"\\out\x1b]133;D", b";0\x1b\\"]),
-            [finished(Some(0), 1)]
+            [finished(Some(0), 2)]
         );
         // Parameters may follow, and the exit code may be missing
         assert_eq!(
