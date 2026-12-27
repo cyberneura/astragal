@@ -1,7 +1,7 @@
 {
   "name": "astragal",
   "private": true,
-  "version": "1.15.0",
+  "version": "1.16.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -17,6 +17,7 @@
     "test:search": "node --experimental-strip-types --test tests/search-long-lines.test.ts",
     "test:settings": "node --experimental-strip-types --test tests/settings-fields.test.ts",
     "test:command-suggest": "node --experimental-strip-types --test tests/command-suggest.test.ts",
+    "test:marks": "node --experimental-strip-types --test tests/tab-marks.test.ts",
     "test:close": "node --experimental-strip-types --test tests/close-question.test.ts",
     "test:about": "node --experimental-strip-types --test tests/built.test.ts",
     "test:tooltip": "node --experimental-strip-types --test tests/tab-tooltip.test.ts",

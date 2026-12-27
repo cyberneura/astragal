@@ -61,6 +61,9 @@ mockIPC(
 
 (window as any).exitShell = (id: number) => emit("terminal-exit", { tab_id: id });
 (window as any).emitOut = output;
+// What Rust sends for a finished command ("finished" / "failed"), a bell ("bell") and a clicked notification
+(window as any).activity = (id: number, kind: string) => emit("tab-activity", { tab_id: id, kind });
+(window as any).reveal = (id: number) => emit("reveal-tab", id);
 // Stands in for Rust after Settings saves font / theme / panes
 (window as any).applyDisplay = (display: unknown) => emit("display-config-changed", display);
 (window as any).setArea = (width: number, height: number) => {

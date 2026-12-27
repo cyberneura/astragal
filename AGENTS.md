@@ -34,6 +34,7 @@ Japanese stays only where it is data: test inputs for CJK width, full-width text
 | `src/pane-layout.ts` | Split panes: the grid size from the breakpoints and which session goes in which slot (pure; tested by `pnpm test:panes`). `tabs.ts` applies it to the DOM |
 | `src/visible-renderers.ts` / `src/webgl.ts` | Drawing with WebGL: which terminals get it (pure; tested by `pnpm test:renderers`) / turning the xterm addon on and off for one terminal |
 | `src/search.ts` / `src/search-long-lines.ts` | The Cmd+F search bar (xterm-addon-search). One per window; it searches the active tab / keeps the addon fast on lines that wrap over thousands of rows |
+| `src-tauri/src/activity.rs` / `src-tauri/src/notify.rs` / `src-tauri/src/macos/notification.m` / `src/tab-marks.ts` | Finished commands and bells: finding them in the output / the OS notification / its macOS side / the dot on the tab (`pnpm test:marks`) |
 | `src-tauri/src/start_dir.rs` | The directory a new tab starts in with `terminal.new_tab_directory: current` |
 | `src/close-question.ts` / `src/close-confirm.ts` / `src-tauri/src/foreground.rs` | The question before closing a busy tab (what to ask, pure; tested by `pnpm test:close` / the dialog / the pty's foreground command) |
 | `src/main.ts` / `src/small.ts` | Entry points for the main window / the popover |
@@ -251,6 +252,31 @@ With `terminal.new_tab_directory: current` a tab starts in the directory of the 
 - A relative `shell.command`, or a relative entry in `PATH`, is looked up from the directory the shell starts in, so such a
   shell keeps starting in home (`found_from_anywhere`)
 - A tab from the command line never looks at the source tab: `--working-directory` or the caller's directory decides
+
+## Finished commands and bells (CYBERNEURA-DEV-1665)
+
+- **Found in Rust, on the thread that reads the pty** (`activity.rs`), not in the front end. macOS suspends the page of a
+  window that has been hidden for some minutes, and the popover is hidden most of the time. `TerminalContext` reads the same
+  OSC 133 marks for the agent chat; the two are independent
+- With the defaults every zsh tab gets the integration now, in the popover too. `/etc/zshrc` of macOS runs while `ZDOTDIR`
+  points at the integration's temporary directory and sets `HISTFILE` from it, so `.zshrc` moves it back; without that the
+  history would be deleted with the tab. Not for `-e` tabs, so only their bells are noticed
+- The dot: `tab-activity` goes to the front end, which marks the tab unless it is in the group on screen, and `render()` takes the
+  mark off. The kinds turned off in the config are not sent
+- The notification: only when the user is away (`user_is_away`: the window is hidden or minimized, or no window of Astragal has
+  the focus). So a tab on screen is notified about too when another app is in front. Bells: at most one per 30 seconds and tab
+- **The command and its output must not get into a notification.** The name is the one the tab got when it was
+  opened (`set_tab_name`): the names of tab-summary.ts are made from the output. For a tab opened with `-e`, whose label is the
+  command, it is the shell's name
+- **The thread that reads the pty must never wait for the main thread** (`notify::Gate`), which is what asking a window
+  anything does there. On Windows closing a tab makes the main thread wait for that thread to drain the output
+- A shell on a server that prints OSC 133 ends the count of the ssh around it, so the end of that ssh is not noticed (its own
+  commands are)
+- tauri-plugin-notification is not used: it does not tell about clicks. macOS goes through `NSUserNotificationCenter`
+  directly, Windows through the crate the plugin uses. The identifier has the PID, so that a notification of an earlier run does not
+  open an unrelated tab. Development builds have no bundle / Start menu entry and show nothing
+- Not checked on a real machine: the notification itself, the click, and whether macOS also sends a reopen event with the
+  click (`NOTIFICATION_REOPEN_WINDOW` ignores one)
 
 ## Split panes (CYBERNEURA-DEV-1477)
 

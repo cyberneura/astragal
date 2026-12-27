@@ -37,6 +37,8 @@ import {
 } from "./tab-summary";
 import { attachTabTooltip, detachTabTooltip, hideTabTooltip, refreshTabTooltip } from "./tab-tooltip";
 import { initTabDrag } from "./tab-drag";
+import { MARK_LABELS, strongerMark } from "./tab-marks";
+import type { TabMark } from "./tab-marks";
 import {
   colOf,
   gridFor,
@@ -61,6 +63,8 @@ interface TerminalTab {
   button: HTMLButtonElement;
   /** The tab name. Kept separate from the close button so only the name can be rewritten */
   label: HTMLSpanElement;
+  /** The dot for something that happened while the tab was not showing */
+  mark: HTMLSpanElement;
 }
 
 interface TabCreationTarget {
@@ -145,12 +149,18 @@ const ARROW_DIRECTIONS: Record<string, Direction> = {
 function createTabButton(
   tabId: number,
   label: string,
-): { button: HTMLButtonElement; label: HTMLSpanElement } {
+): { button: HTMLButtonElement; label: HTMLSpanElement; mark: HTMLSpanElement } {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "tab-button";
   button.setAttribute("role", "tab");
   button.dataset.tabId = String(tabId);
+
+  const mark = document.createElement("span");
+  mark.className = "tab-mark";
+  mark.setAttribute("role", "img");
+  mark.hidden = true;
+  button.appendChild(mark);
 
   const text = document.createElement("span");
   text.className = "tab-label";
@@ -171,7 +181,7 @@ function createTabButton(
   });
   button.appendChild(close);
 
-  return { button, label: text };
+  return { button, label: text, mark };
 }
 
 /** Start tabs in the order requested, filling the free slots of the same group in turn */
@@ -244,7 +254,14 @@ async function openTab(target: TabCreationTarget, launch?: LaunchInfo, source?: 
   element.addEventListener("pointerdown", () => activateSession(session.id), true);
   element.addEventListener("focusin", () => activateSession(session.id));
 
-  const { button, label } = createTabButton(session.id, tabLabel(launch));
+  const name = tabLabel(launch);
+  const { button, label, mark } = createTabButton(session.id, name);
+  // Notifications must not have the command or its output in them. A tab opened with -e is named after its
+  // command, and the names given by an AI tool (trackTab below) are made from the output, so neither is used
+  invoke("set_tab_name", {
+    tabId: session.id,
+    name: launch?.label ? appConfig.shell_name : name,
+  }).catch(console.error);
   // The bubble shown on hover (tab-tooltip.ts). Without a summary it shows the full -e command
   let tooltipSummary = "";
   attachTabTooltip(button, () => tooltipSummary || launch?.label || "");
@@ -254,7 +271,7 @@ async function openTab(target: TabCreationTarget, launch?: LaunchInfo, source?: 
     group = [];
     groups.push(group);
   }
-  const tab = { session, element, button, label };
+  const tab = { session, element, button, label, mark };
   group.push(tab);
   target.group = group;
   target.anchor = tab;
@@ -289,6 +306,26 @@ async function openTab(target: TabCreationTarget, launch?: LaunchInfo, source?: 
   } else {
     mruOrder.push(session.id);
     showGroup(activeGroup, activeTabId, layout.focused, true);
+  }
+}
+
+/** Put a dot on a tab that is not showing. render() takes it off when the tab is shown */
+function markTab(tabId: number, mark: TabMark): void {
+  const tab = findTab(tabId);
+  if (!tab || slotOfSession(tabId) !== undefined) {
+    return;
+  }
+  setMark(tab, strongerMark(tab.mark.dataset.mark as TabMark | undefined, mark));
+}
+
+function setMark(tab: TerminalTab, mark: TabMark | undefined): void {
+  tab.mark.hidden = mark === undefined;
+  if (mark === undefined) {
+    delete tab.mark.dataset.mark;
+    tab.mark.removeAttribute("aria-label");
+  } else {
+    tab.mark.dataset.mark = mark;
+    tab.mark.setAttribute("aria-label", MARK_LABELS[mark]);
   }
 }
 
@@ -497,6 +534,7 @@ function render(): void {
       tab.element.style.display = "none";
       continue;
     }
+    setMark(tab, undefined);
     placeElement(tab.element, slot);
     tab.element.style.display = "block";
     fitLater(tab);
@@ -1259,6 +1297,17 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
     });
   } catch (e) {
     console.error("Failed to subscribe to the launch-requested event:", e);
+  }
+  try {
+    await getCurrentWebviewWindow().listen<{ tab_id: number; kind: TabMark }>("tab-activity", ({ payload }) => {
+      markTab(payload.tab_id, payload.kind);
+    });
+    // A click on a notification. The tab may have been closed since
+    await getCurrentWebviewWindow().listen<number>("reveal-tab", ({ payload }) => {
+      switchToTab(payload);
+    });
+  } catch (e) {
+    console.error("Failed to subscribe to the tab activity events:", e);
   }
   try {
     await getCurrentWebviewWindow().listen<DisplayConfig>("display-config-changed", ({ payload }) => {

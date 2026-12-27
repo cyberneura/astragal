@@ -8,14 +8,16 @@ fn main() {
     println!("cargo:rerun-if-changed=tauri.conf.json");
     println!("cargo:rustc-env=ASTRAGAL_VERSION={}", app_version());
 
-    // Called by `objc_exception.rs`. The target is decided by what is being built, not by the
+    // Called by `objc_exception.rs` and `notify.rs`. The target is decided by what is being built, not by the
     // environment the build script runs in (a universal build builds aarch64 and x86_64 separately)
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/macos/exception_guard.m");
+        println!("cargo:rerun-if-changed=src/macos/notification.m");
         cc::Build::new()
             .file("src/macos/exception_guard.m")
+            .file("src/macos/notification.m")
             .flag("-fobjc-exceptions")
-            .compile("astragal_exception_guard");
+            .compile("astragal_macos");
         println!("cargo:rustc-link-lib=framework=AppKit");
     }
     tauri_build::build()

@@ -63,6 +63,8 @@ export ZDOTDIR=$_astragal_integration_dir
 "#).map_err(|e| e.to_string())?;
     std::fs::write(integration.0.join(".zshrc"), r#"
 if [[ $_astragal_user_zdotdir_set == 1 ]]; then export ZDOTDIR=$_astragal_user_zdotdir; else unset ZDOTDIR; fi
+# macOS's /etc/zshrc has just put the history file into ZDOTDIR, which is deleted with the tab
+[[ $HISTFILE == $_astragal_integration_dir/* ]] && HISTFILE=${ZDOTDIR:-$HOME}/${HISTFILE##*/}
 [[ -r ${ZDOTDIR:-$HOME}/.zshrc ]] && source "${ZDOTDIR:-$HOME}/.zshrc"
 unset ASTRAGAL_ORIGINAL_ZDOTDIR ASTRAGAL_ZDOTDIR_SET _astragal_integration_dir _astragal_user_zdotdir _astragal_user_zdotdir_set
 _astragal_command_running=0
@@ -117,6 +119,8 @@ mod tests {
         command.env("HOME", &root);
         command.env("TERM", "dumb");
         let integration = install(&mut command, &shell).unwrap().unwrap();
+        // What macOS's /etc/zshrc does with ZDOTDIR
+        command.env("HISTFILE", integration.0.join(".zsh_history"));
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: 24,
@@ -148,7 +152,7 @@ mod tests {
                 output.push_str(&String::from_utf8_lossy(&bytes));
             }
         }
-        writer.write_all(b"printf 'turn-output\\n'\r").unwrap();
+        writer.write_all(b"printf 'turn-output\\n'; print history:$HISTFILE\r").unwrap();
         while !output.contains("\x1b]133;D;0\x07") && std::time::Instant::now() < deadline {
             if let Ok(bytes) = rx.recv_timeout(Duration::from_millis(100)) {
                 output.push_str(&String::from_utf8_lossy(&bytes));
@@ -170,6 +174,8 @@ mod tests {
         assert!(output.contains("\x1b]133;C\x07"), "{output:?}");
         assert!(output.contains("\x1b]133;D;0\x07"), "{output:?}");
         assert!(output.contains("turn-output"), "{output:?}");
+        let history = format!("history:{}/.zsh_history", root.display());
+        assert!(output.contains(&history), "{output:?}");
         drop(integration);
         drop(cleanup);
     }

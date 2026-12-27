@@ -20,7 +20,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-# The Objective-C of objc_exception.rs (built on macOS only)
+# The Objective-C of objc_exception.rs and notify.rs (built on macOS only)
 cc = "1"
 
 [dependencies]
@@ -52,6 +52,10 @@ objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSEvent", "NSResponder", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"] }
 block2 = { version = "0.6.2", default-features = false, features = ["std"] }
+
+# Notifications (notify.rs). The crate under tauri-plugin-notification, which does not pass clicks on
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8.1"
 
 # Reads the argv of the foreground ssh when sending dropped files with scp (remote_drop.rs; sysctl on macOS)
 [target.'cfg(unix)'.dependencies]

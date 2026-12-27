@@ -67,6 +67,7 @@ pub struct SettingsSnapshot {
     /// Whether there are hand-written comments. The user is asked once before saving
     pub has_comments: bool,
     pub min_interval_seconds: u64,
+    pub max_notify_seconds: u64,
     pub max_context_turns: usize,
 }
 
@@ -150,6 +151,7 @@ pub fn snapshot(path: &Path, overridden: &[String]) -> SettingsSnapshot {
         openai_api_key: secret(OPENAI_API_KEY, None),
         has_comments: false,
         min_interval_seconds: config::MIN_TAB_SUMMARY_INTERVAL_SECS,
+        max_notify_seconds: config::MAX_NOTIFY_SECS,
         max_context_turns: MAX_CONTEXT_TURNS,
     };
     match read_local(path) {
@@ -296,6 +298,12 @@ pub fn validate(config: &Config, override_command: &str) -> Vec<FieldError> {
                 "Must be at least {} seconds.",
                 config::MIN_TAB_SUMMARY_INTERVAL_SECS
             ),
+        );
+    }
+    if config.notifications.notify_long_command_seconds > config::MAX_NOTIFY_SECS {
+        push(
+            "notifications.notify_long_command_seconds",
+            format!("Must be between 0 and {}.", config::MAX_NOTIFY_SECS),
         );
     }
     if config.agent_chat.context_turns > MAX_CONTEXT_TURNS {
@@ -997,6 +1005,7 @@ mod tests {
         let mut config = Config::default();
         config.font.size = 0.0;
         config.tab_summary.interval_seconds = 5;
+        config.notifications.notify_long_command_seconds = 100_000;
         config.hotkeys.window = Some("Control+Nope".into());
         config.window.main.width = Some(-1.0);
 
@@ -1014,7 +1023,8 @@ mod tests {
                 "font.size",
                 "window.main.width",
                 "hotkeys.window",
-                "tab_summary.interval_seconds"
+                "tab_summary.interval_seconds",
+                "notifications.notify_long_command_seconds"
             ]
         );
         assert!(!path.exists());
