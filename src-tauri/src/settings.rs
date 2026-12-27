@@ -298,6 +298,12 @@ pub fn validate(config: &Config, override_command: &str) -> Vec<FieldError> {
             ),
         );
     }
+    if config.notifications.notify_long_command_seconds > config::MAX_NOTIFY_SECS {
+        push(
+            "notifications.notify_long_command_seconds",
+            format!("Must be between 0 and {}.", config::MAX_NOTIFY_SECS),
+        );
+    }
     if config.agent_chat.context_turns > MAX_CONTEXT_TURNS {
         push(
             "agent_chat.context_turns",
@@ -997,6 +1003,7 @@ mod tests {
         let mut config = Config::default();
         config.font.size = 0.0;
         config.tab_summary.interval_seconds = 5;
+        config.notifications.notify_long_command_seconds = 100_000;
         config.hotkeys.window = Some("Control+Nope".into());
         config.window.main.width = Some(-1.0);
 
@@ -1014,7 +1021,8 @@ mod tests {
                 "font.size",
                 "window.main.width",
                 "hotkeys.window",
-                "tab_summary.interval_seconds"
+                "tab_summary.interval_seconds",
+                "notifications.notify_long_command_seconds"
             ]
         );
         assert!(!path.exists());

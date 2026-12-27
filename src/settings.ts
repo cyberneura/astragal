@@ -207,6 +207,26 @@ const SECTIONS: Section[] = [
     ],
   },
   {
+    title: "Notifications",
+    note: "Finished commands are followed in zsh, and in shells that print OSC 133 marks. In other shells only bells work.",
+    fields: [
+      {
+        path: "notifications.mark_finished_commands",
+        label: "Mark tabs whose command finished",
+        help: "A dot on a tab that is not showing, red when the command failed. It goes away when you open the tab.",
+        kind: "checkbox",
+      },
+      { path: "notifications.mark_bells", label: "Mark tabs that rang the bell", help: "A yellow dot on a tab that is not showing.", kind: "checkbox" },
+      {
+        path: "notifications.notify_long_command_seconds",
+        label: "Notify about commands longer than (seconds)",
+        help: "Shows a notification when Astragal is not in front or the tab's window is hidden. It has the tab's name, the outcome and the time taken, never the command or its output. 0 turns it off.",
+        kind: "integer",
+      },
+      { path: "notifications.notify_bells", label: "Notify about bells", help: "At most one every 30 seconds for each tab.", kind: "checkbox" },
+    ],
+  },
+  {
     title: "Windows",
     fields: [
       { path: "window.main.width", label: "Main window width", help: "Empty uses the default.", kind: "optional-number" },

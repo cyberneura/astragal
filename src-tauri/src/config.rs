@@ -47,6 +47,11 @@ const DEFAULT_TAB_SUMMARY_INTERVAL_SECS: u64 = 120;
 /// Lower bound of the interval (seconds). Keeps a 0 or 1 from starting the CLI on every output.
 pub(crate) const MIN_TAB_SUMMARY_INTERVAL_SECS: u64 = 15;
 
+/// Default for `notifications.notify_long_command_seconds`.
+const DEFAULT_NOTIFY_SECS: u64 = 20;
+/// Largest value for it (one day).
+pub(crate) const MAX_NOTIFY_SECS: u64 = 86_400;
+
 pub(crate) const MAIN_WINDOW_DEFAULT: ResolvedWindow = ResolvedWindow {
     width: 900.0,
     height: 580.0,
@@ -96,6 +101,18 @@ pub(crate) const CONFIG_TEMPLATE: &str = r##"# Astragal config file
 #   # Where a new tab starts: home, or current for the directory of the tab you
 #   # open it from.
 #   new_tab_directory: home
+
+# Finished commands and bells you did not see. Commands are followed in zsh, and in
+# shells that print OSC 133 marks; elsewhere only bells work. A tab that is not
+# showing gets a dot (red when the command failed) until you open it. A notification
+# is shown when Astragal is not in front or the tab's window is hidden. It has the
+# tab's name, the outcome and the time taken, never the command or its output.
+# notifications:
+#   mark_finished_commands: true
+#   mark_bells: true
+#   # Notify about commands that took at least this many seconds. 0 turns it off.
+#   notify_long_command_seconds: 20
+#   notify_bells: true
 
 # Global hotkeys. Set an empty string to disable one.
 # Modifiers: Control / Option (Alt) / Shift / Command (Cmd, Super).
@@ -233,6 +250,7 @@ pub struct Config {
     pub font: FontConfig,
     pub shell: ShellConfig,
     pub terminal: TerminalConfig,
+    pub notifications: NotificationsConfig,
     pub window: WindowsConfig,
     pub hotkeys: HotkeyConfig,
     pub panes: PanesConfig,
@@ -532,6 +550,35 @@ impl Default for AiConfig {
     }
 }
 
+/// Dots on tabs and OS notifications for finished commands and bells (activity.rs / notify.rs).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotificationsConfig {
+    pub mark_finished_commands: bool,
+    pub mark_bells: bool,
+    /// The shortest command worth an OS notification. 0 turns them off
+    pub notify_long_command_seconds: u64,
+    pub notify_bells: bool,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            mark_finished_commands: true,
+            mark_bells: true,
+            notify_long_command_seconds: DEFAULT_NOTIFY_SECS,
+            notify_bells: true,
+        }
+    }
+}
+
+impl NotificationsConfig {
+    /// Whether the start and end of commands matter, which takes the shell integration
+    pub fn follows_commands(&self) -> bool {
+        self.mark_finished_commands || self.notify_long_command_seconds > 0
+    }
+}
+
 /// Where a new tab starts (`terminal.new_tab_directory`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -782,6 +829,14 @@ impl Config {
                 self.tab_summary.interval_seconds
             ));
             self.tab_summary.interval_seconds = MIN_TAB_SUMMARY_INTERVAL_SECS;
+        }
+        if self.notifications.notify_long_command_seconds > MAX_NOTIFY_SECS {
+            warnings.push(format!(
+                "notifications.notify_long_command_seconds must be at most {MAX_NOTIFY_SECS} \
+                 (got {}); using {MAX_NOTIFY_SECS}",
+                self.notifications.notify_long_command_seconds
+            ));
+            self.notifications.notify_long_command_seconds = MAX_NOTIFY_SECS;
         }
         warnings
     }
@@ -1375,6 +1430,31 @@ mod tests {
         assert_eq!(config.panes.row_breakpoints, vec![800]);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("panes.column_breakpoints"));
+    }
+
+    #[test]
+    fn notifications_are_on_by_default_and_can_be_turned_off_one_by_one() {
+        let default_config = parse("terminal: {}\n").notifications;
+        assert!(default_config.mark_finished_commands && default_config.mark_bells);
+        assert!(default_config.notify_bells);
+        assert_eq!(default_config.notify_long_command_seconds, 20);
+
+        let marks_only = parse("notifications:\n  notify_long_command_seconds: 0\n").notifications;
+        assert!(marks_only.follows_commands());
+        let off = parse(
+            "notifications:\n  notify_long_command_seconds: 0\n  mark_finished_commands: false\n",
+        )
+        .notifications;
+        assert!(!off.follows_commands());
+        assert!(off.mark_bells && off.notify_bells);
+    }
+
+    #[test]
+    fn a_threshold_beyond_a_day_is_lowered_with_a_warning() {
+        let mut config = parse("notifications:\n  notify_long_command_seconds: 100000\n");
+        let warnings = config.sanitize();
+        assert_eq!(config.notifications.notify_long_command_seconds, MAX_NOTIFY_SECS);
+        assert!(warnings.iter().any(|w| w.contains("notify_long_command_seconds")));
     }
 
     #[test]

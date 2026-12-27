@@ -1,4 +1,5 @@
 mod about;
+mod activity;
 mod agent_process;
 mod ai;
 mod ai_tools;
@@ -9,6 +10,7 @@ mod config;
 mod crash_log;
 mod foreground;
 mod mouse_integration;
+mod notify;
 #[cfg(target_os = "macos")]
 mod objc_exception;
 #[cfg(target_os = "macos")]
@@ -47,6 +49,8 @@ struct PtySession {
     /// Started with `-e`: the shell runs one command and exits, without ever showing a prompt
     #[cfg_attr(not(unix), allow(dead_code))]
     one_command: bool,
+    /// The tab's name for notifications (`set_tab_name`)
+    name: String,
     _integration: Option<shell_integration::Integration>,
 }
 
@@ -66,6 +70,9 @@ struct AppState {
     tray_anchor: Mutex<Option<TrayAnchor>>,
     /// When the small window was hidden by blur. Used to decide the toggle on a tray click.
     blur_hidden_at: Mutex<Option<Instant>>,
+    /// When a notification was last clicked (`reveal_tab`). Read on macOS only
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    notification_clicked_at: Mutex<Option<Instant>>,
     /// A flag to keep the blur caused by our own hide() out of the record.
     suppress_blur_record: AtomicBool,
     /// The last arrow position sent. Resent when the front end subscribed too late.
@@ -456,18 +463,22 @@ fn create_terminal(
         })
         .map_err(|e| format!("Failed to open pty: {}", e))?;
 
-    let mut cmd = shell_command(&app_state.config.config.shell, launch.as_ref(), start_dir);
-    let integration = if window.label() == "main"
-        // The OSC 133 boundaries are used by the chat's sharing scope and the Down command
-        // suggestions (command-suggest.ts)
-        && (app_state.config.config.agent_chat.enabled
-            || app_state.config.config.command_suggest.enabled)
-        && launch.as_ref().and_then(|l| l.exec.as_ref()).is_none()
-    {
-        shell_integration::install(&mut cmd, &app_state.config.config.shell)?
-    } else {
-        None
-    };
+    let config = &app_state.config.config;
+    let mut cmd = shell_command(&config.shell, launch.as_ref(), start_dir.clone());
+    // The OSC 133 boundaries are used by the chat's sharing scope and the Down command suggestions
+    // (command-suggest.ts), both only in main, and to notice finished commands (activity.rs)
+    let wants_boundaries = config.notifications.follows_commands()
+        || (window.label() == "main"
+            && (config.agent_chat.enabled || config.command_suggest.enabled));
+    let mut integration = None;
+    if wants_boundaries && launch.as_ref().and_then(|l| l.exec.as_ref()).is_none() {
+        integration = shell_integration::install(&mut cmd, &config.shell).unwrap_or_else(|e| {
+            // Better a plain shell than none (a full disk, say)
+            eprintln!("astragal: failed to set up the shell integration: {e}");
+            cmd = shell_command(&config.shell, launch.as_ref(), start_dir);
+            None
+        });
+    }
     let child = pair
         .slave
         .spawn_command(cmd)
@@ -493,7 +504,10 @@ fn create_terminal(
     let last_output_reader = Arc::clone(&last_output);
 
     // Spawn reader thread: read from pty and send to frontend via events
+    let notifications = config.notifications.clone();
     std::thread::spawn(move || {
+        let mut scanner = activity::Scanner::new();
+        let mut gate = notify::Gate::default();
         let mut buf = [0u8; 4096];
         loop {
             match reader.read(&mut buf) {
@@ -510,6 +524,16 @@ fn create_terminal(
                     );
                     if let Ok(mut last) = last_output_reader.lock() {
                         *last = Instant::now();
+                    }
+                    for activity in scanner.feed(&buf[..n], Instant::now()) {
+                        report_activity(
+                            &app_clone,
+                            &label,
+                            session_id,
+                            activity,
+                            &notifications,
+                            &mut gate,
+                        );
                     }
                 }
                 Ok(_) => {
@@ -558,6 +582,7 @@ fn create_terminal(
         _child: child,
         shell_pid,
         one_command: launch.as_ref().is_some_and(|l| l.exec.is_some()),
+        name: String::new(),
         _integration: integration,
     };
 
@@ -569,6 +594,101 @@ fn create_terminal(
     }
 
     Ok(tab_id)
+}
+
+/// A reopen this soon after a click on a notification is taken as part of the click
+#[cfg(target_os = "macos")]
+const NOTIFICATION_REOPEN_WINDOW: Duration = Duration::from_secs(1);
+
+/// Sent to the front end for the dot on a tab that is not showing (tab-marks.ts)
+#[derive(Clone, Serialize)]
+struct TabActivity {
+    tab_id: u32,
+    kind: &'static str,
+}
+
+/// Tells about a finished command or a bell: the front end for the dot, the OS when the user is elsewhere.
+/// Called on the thread that reads the pty
+fn report_activity(
+    app: &AppHandle,
+    label: &str,
+    tab_id: u32,
+    activity: activity::Activity,
+    config: &config::NotificationsConfig,
+    gate: &mut notify::Gate,
+) {
+    use activity::Activity;
+    let mark = match activity {
+        Activity::Bell => config.mark_bells.then_some("bell"),
+        Activity::Finished { exit_code, .. } => config
+            .mark_finished_commands
+            .then_some(if exit_code.unwrap_or(0) == 0 { "finished" } else { "failed" }),
+    };
+    if let Some(kind) = mark {
+        let _ = app.emit_to(label, "tab-activity", TabActivity { tab_id, kind });
+    }
+    if !gate.admits(activity, config, Instant::now(), || user_is_away(app, label)) {
+        return;
+    }
+    let name = {
+        let state = app.state::<AppState>();
+        let Ok(sessions) = state.sessions.lock() else {
+            return;
+        };
+        match sessions.get(tab_id as usize) {
+            Some(Some(session)) => session.name.clone(),
+            // Closed in the meantime: there is nothing to go back to
+            _ => return,
+        }
+    };
+    let (title, body) = notify::text(&name, activity);
+    notify::show(app, label, tab_id, title, body);
+}
+
+/// Whether the user cannot be looking at the window: it is hidden, or another app is in front.
+///
+/// Asks the main thread, so it must not be called while holding a lock the main thread may want.
+fn user_is_away(app: &AppHandle, label: &str) -> bool {
+    let visible = app
+        .get_webview_window(label)
+        .is_some_and(|win| win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false));
+    !visible
+        || !app
+            .webview_windows()
+            .values()
+            .any(|win| win.is_focused().unwrap_or(false))
+}
+
+/// Shows the tab a clicked notification is about (notify.rs). Called on the main thread
+fn reveal_tab(app: &AppHandle, label: &str, tab_id: u32) {
+    let Some(win) = app.get_webview_window(label) else {
+        return;
+    };
+    if let Ok(mut clicked) = app.state::<AppState>().notification_clicked_at.lock() {
+        *clicked = Some(Instant::now());
+    }
+    let _ = win.emit_to(label, "reveal-tab", tab_id);
+    let shown = if label == "small" && !win.is_visible().unwrap_or(false) {
+        // Also places it under the tray icon
+        toggle_small_window(app.clone(), false)
+    } else {
+        let _ = win.unminimize();
+        present_window(&win)
+    };
+    if let Err(e) = shown {
+        eprintln!("astragal: failed to show the notified tab: {e}");
+    }
+}
+
+/// The name a notification gives the tab
+#[tauri::command]
+fn set_tab_name(app: AppHandle, tab_id: u32, name: String) -> Result<(), String> {
+    let app_state = app.state::<AppState>();
+    let mut sessions = app_state.sessions.lock().map_err(|e| e.to_string())?;
+    if let Some(Some(session)) = sessions.get_mut(tab_id as usize) {
+        session.name = name;
+    }
+    Ok(())
 }
 
 /// Waits for the child process to exit and reports the exit to the front end (for Windows; see the
@@ -2285,6 +2405,7 @@ pub fn run() {
             warnings: Mutex::new(Vec::new()),
             tray_anchor: Mutex::new(None),
             blur_hidden_at: Mutex::new(None),
+            notification_clicked_at: Mutex::new(None),
             suppress_blur_record: AtomicBool::new(false),
             last_anchor: Mutex::new(None),
             launch_requests: Mutex::new(Vec::new()),
@@ -2395,6 +2516,7 @@ pub fn run() {
             resize_terminal,
             close_terminal,
             running_command,
+            set_tab_name,
             remote_drop_target,
             remote_drop_upload,
             toggle_window,
@@ -2414,7 +2536,18 @@ pub fn run() {
             // behind other apps
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = event {
-                let _ = show_window(app.clone());
+                // Clicking a notification may reopen the app as well. Bringing main forward would take
+                // the focus from the popover the notification has just opened, which hides it
+                let from_notification = app
+                    .state::<AppState>()
+                    .notification_clicked_at
+                    .lock()
+                    .is_ok_and(|clicked| {
+                        clicked.is_some_and(|at| at.elapsed() < NOTIFICATION_REOPEN_WINDOW)
+                    });
+                if !from_notification {
+                    let _ = show_window(app.clone());
+                }
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (app, event);

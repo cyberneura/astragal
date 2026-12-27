@@ -198,6 +198,9 @@ jobs:
       - name: Test the question before closing a tab
         run: pnpm test:close
 
+      - name: Test the dots on tabs
+        run: pnpm test:marks
+
       - name: Test the build time line of the About window
         run: pnpm test:about
 
