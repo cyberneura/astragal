@@ -108,8 +108,8 @@ fn parse_identifier(identifier: &str) -> Option<(&str, u32)> {
     Some((parts.next()?, parts.next()?.parse().ok()?))
 }
 
-/// Shows a notification. A newer one of the same tab takes the place of the older one. Clicking it shows
-/// the tab. Called on the main thread.
+/// Shows a notification. On macOS a newer one of the same tab takes the place of the older one. Clicking
+/// it shows the tab. Called on the main thread.
 pub fn show(app: &AppHandle, label: &str, tab_id: u32, title: &str, body: &str) {
     platform::show(app, &identifier(label, tab_id), title, body);
 }

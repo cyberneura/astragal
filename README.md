@@ -58,7 +58,7 @@ tab summaries and suggestions are off by default.
   tab. It has the tab's first name (such as `zsh 1`, not one given by an AI tool), the outcome and the time
   taken, never the command or its output. Change the
   time, or turn off any of these, under Notifications in Settings or `notifications` in the config file.
-  Commands are followed in zsh, and in shells that print OSC 133 marks; elsewhere only bells work
+  Commands are followed in zsh, and in shells that print OSC 133 marks; elsewhere, and in tabs opened with `astragal -e`, only bells work
 - Closing a tab (Cmd+W or ×) asks first when a command is still running in it (`"vim" is still
   running. Close this tab?`), or when its agent chat is answering or has queued messages. A tab
   waiting at the shell prompt closes at once. Turn it off with `terminal.confirm_close: false`.
