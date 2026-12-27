@@ -202,8 +202,8 @@ export function createTab(launch?: LaunchInfo): Promise<void> {
  * that is the tab of the group used last
  */
 function sourceSession(): Session | undefined {
-  const lastUsed = mruOrder.map(findTab).find((tab) => tab && groupOf(tab) === activeGroup);
-  return (activeTab() ?? lastUsed)?.session;
+  const lastUsed = () => mruOrder.map(findTab).find((tab) => tab && groupOf(tab) === activeGroup);
+  return (activeTab() ?? lastUsed())?.session;
 }
 
 async function openTab(target: TabCreationTarget, launch?: LaunchInfo, source?: Session): Promise<void> {
