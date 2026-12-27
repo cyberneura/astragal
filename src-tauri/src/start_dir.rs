@@ -3,37 +3,20 @@
 
 use std::path::{Path, PathBuf};
 
-/// What runs in the foreground of the tab
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Foreground {
-    /// The shell itself, at its prompt
-    Shell,
-    /// A command, which can be another shell with a directory of its own
-    Command,
-    /// A connection to another machine
-    Remote,
-}
-
-/// The directory the tab reported with OSC 7, else the one its shell process is in, else `None`.
+/// The directory to start in, `None` when there is none to use.
 ///
-/// The reported directory is output of the tab, which can be anything (a server's path, a directory
-/// deleted since), so it is not used without looking at the disk. At the prompt it must also be where the
-/// shell really is: the last report can be a server's, from an ssh that has ended.
-pub fn resolve(
-    reported: Option<&str>,
-    shell_directory: Option<PathBuf>,
-    foreground: Foreground,
-) -> Option<PathBuf> {
+/// `processes` are the directories of the tab's shell and of the command in its foreground, in this order.
+/// The directory reported with OSC 7 is output of the tab, which can be anything: a server's path while ssh
+/// runs or after it, a directory deleted since. So it is only used when one of the processes is really
+/// there; what it adds is the path the user took, with its symbolic links. Where the OS does not tell the
+/// directories of processes (Windows), the report is all there is.
+pub fn resolve(reported: Option<&str>, processes: &[PathBuf]) -> Option<PathBuf> {
     reported
-        .filter(|_| foreground != Foreground::Remote)
         .and_then(|path| local_form(path, cfg!(windows)))
         .map(PathBuf::from)
         .filter(|path| enterable(path))
-        .filter(|path| match &shell_directory {
-            Some(real) if foreground == Foreground::Shell => is_same(path, real),
-            _ => true,
-        })
-        .or_else(|| shell_directory.filter(|path| enterable(path)))
+        .filter(|path| processes.is_empty() || processes.iter().any(|real| is_same(path, real)))
+        .or_else(|| processes.first().filter(|path| enterable(path)).cloned())
 }
 
 /// Whether both lead to the same directory. The shell reports the path the user took, with its symbolic
@@ -50,11 +33,6 @@ pub fn found_from_anywhere(program: &Path, path: Option<&std::ffi::OsStr>) -> bo
         || program.is_absolute()
         || (program.components().count() == 1
             && path.is_some_and(|path| std::env::split_paths(path).all(|dir| dir.is_absolute())))
-}
-
-/// Programs whose output comes from another machine, including the directories in it
-pub fn reports_another_host(program: &str) -> bool {
-    matches!(program, "ssh" | "autossh" | "mosh-client")
 }
 
 /// The path of a `file:` URL as the OS writes it: `/C:/Users` is `C:/Users` on Windows. Other paths are
@@ -165,14 +143,13 @@ mod tests {
     }
 
     #[test]
-    fn the_reported_directory_comes_before_the_shells() {
+    fn the_report_of_a_shell_inside_the_shell_is_used() {
         let dir = TempDir::new("reported");
         let reported = dir.0.join("日本語 100% #1");
         std::fs::create_dir(&reported).unwrap();
         let found = resolve(
             Some(&url_path(&reported)),
-            Some(dir.0.clone()),
-            Foreground::Command,
+            &[dir.0.clone(), reported.clone()],
         );
         assert_eq!(found, Some(reported));
     }
@@ -186,13 +163,13 @@ mod tests {
         let (missing_url, file_url) = (url_path(&missing), url_path(&file));
         for reported in [None, Some(""), Some("."), Some(&*missing_url), Some(&*file_url), Some("/a\0b")] {
             assert_eq!(
-                resolve(reported, Some(dir.0.clone()), Foreground::Command),
+                resolve(reported, std::slice::from_ref(&dir.0)),
                 Some(dir.0.clone()),
                 "{reported:?}"
             );
         }
-        assert_eq!(resolve(Some(&missing_url), Some(missing.clone()), Foreground::Command), None);
-        assert_eq!(resolve(None, None, Foreground::Shell), None);
+        assert_eq!(resolve(Some(&missing_url), std::slice::from_ref(&missing)), None);
+        assert_eq!(resolve(None, &[]), None);
     }
 
     #[test]
@@ -201,23 +178,22 @@ mod tests {
         let (local, server) = (dir.0.join("local"), dir.0.join("server"));
         std::fs::create_dir(&local).unwrap();
         std::fs::create_dir(&server).unwrap();
-        let from = |foreground, shell| resolve(Some(&url_path(&server)), shell, foreground);
-        assert_eq!(from(Foreground::Remote, Some(local.clone())), Some(local.clone()));
-        assert_eq!(from(Foreground::Remote, None), None);
-        // Left over from an ssh that has ended
-        assert_eq!(from(Foreground::Shell, Some(local.clone())), Some(local));
-        // Where the shell cannot be asked, the report is all there is
-        assert_eq!(from(Foreground::Shell, None), Some(server));
+        let from = |processes: &[PathBuf]| resolve(Some(&url_path(&server)), processes);
+        // ssh is in the directory of the shell that ran it
+        assert_eq!(from(&[local.clone(), local.clone()]), Some(local.clone()));
+        assert_eq!(from(std::slice::from_ref(&local)), Some(local));
+        // Where the processes cannot be asked, the report is all there is
+        assert_eq!(from(&[]), Some(server));
     }
 
     #[cfg(unix)]
     #[test]
-    fn at_the_prompt_the_path_keeps_its_symbolic_links() {
+    fn the_path_keeps_its_symbolic_links() {
         let dir = TempDir::new("link");
         let (real, link) = (dir.0.join("real"), dir.0.join("link"));
         std::fs::create_dir(&real).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        let found = resolve(Some(&url_path(&link)), Some(real), Foreground::Shell);
+        let found = resolve(Some(&url_path(&link)), &[real]);
         assert_eq!(found, Some(link));
     }
 

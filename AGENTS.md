@@ -242,12 +242,13 @@ With `terminal.new_tab_directory: current` a tab starts in the directory of the 
 
 - The front end sends the source tab with every new tab (`sourceSession` in `tabs.ts`), chosen when the user asks, not when
   the creation queue gets to it. **Only Rust reads the setting and decides** (`source_directory` in `lib.rs`)
-- Order: the directory reported with OSC 7, the shell process's cwd (macOS `proc_pidinfo`, Linux `/proc`; Windows has
-  neither the API nor an integration), home. OSC 7 is tab output, so `start_dir::resolve` checks that the directory exists
-  and can be entered; the shell would not start otherwise. While ssh or mosh is in the foreground OSC 7 is
-  skipped, since the server's path may exist here too, and at the prompt it is only taken when it is the shell process's cwd
-  (a server's report outlives the ssh when the local shell reports nothing). `foreground_ssh` is not used for this: it only
-  knows the ssh commands scp can follow. On Windows only drive paths are taken (`//server/share` would connect to the server)
+- `start_dir::resolve` goes by the cwd of the shell process (macOS `proc_pidinfo`, Linux `/proc`). The directory
+  reported with OSC 7 is only taken when the shell or the tab's foreground process is really there. It then gives the path with
+  its symbolic links (passed on in `PWD`), or the directory of a shell running inside the shell. A server's report during or after ssh
+  fails this check, so ssh does not have to be recognized
+- Windows has neither the API nor an integration: a report is used as it is, but only a drive path (`//server/share` would
+  connect to the server)
+- The directory must exist and be enterable, or the shell would not start at all
 - A relative `shell.command`, or a relative entry in `PATH`, is looked up from the directory the shell starts in, so such a
   shell keeps starting in home (`found_from_anywhere`)
 - A tab from the command line never looks at the source tab: `--working-directory` or the caller's directory decides

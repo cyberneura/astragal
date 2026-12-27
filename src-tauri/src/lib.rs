@@ -341,10 +341,16 @@ fn shell_command(
     for (key, value) in &shell.env {
         cmd.env(key, value);
     }
+    let start_dir =
+        start_dir.filter(|_| start_dir::found_from_anywhere(&program, cmd.get_env("PATH")));
+    if let Some(dir) = &start_dir {
+        // Shells take their path from PWD when it leads to the cwd. Without it, symbolic links are lost
+        cmd.env("PWD", dir);
+    }
     // The cwd of a GUI launch is /, so it cannot be used as the terminal's starting directory.
     if let Some(dir) = launch
         .and_then(|launch| launch.cwd.clone())
-        .or(start_dir.filter(|_| start_dir::found_from_anywhere(&program, cmd.get_env("PATH"))))
+        .or(start_dir)
         .or_else(dirs::home_dir)
     {
         cmd.cwd(dir);
@@ -405,22 +411,25 @@ struct SourceTab {
 /// The directory of `source`, for `terminal.new_tab_directory: current`. `None` starts in the home
 /// directory
 fn source_directory(app: &AppHandle, source: SourceTab) -> Option<std::path::PathBuf> {
-    let foreground = match running_command(app.clone(), source.tab_id).ok()? {
-        None => start_dir::Foreground::Shell,
-        Some(foreground::RunningCommand { name: Some(name) })
-            if start_dir::reports_another_host(&name) =>
-        {
-            start_dir::Foreground::Remote
-        }
-        Some(_) => start_dir::Foreground::Command,
-    };
-    let shell_pid = {
+    let pids = {
         let app_state = app.state::<AppState>();
         let sessions = app_state.sessions.lock().ok()?;
-        sessions.get(source.tab_id as usize)?.as_ref()?.shell_pid
+        let session = sessions.get(source.tab_id as usize)?.as_ref()?;
+        #[cfg(unix)]
+        let foreground = session
+            .master
+            .process_group_leader()
+            .and_then(|pid| u32::try_from(pid).ok());
+        #[cfg(not(unix))]
+        let foreground: Option<u32> = None;
+        [session.shell_pid, foreground]
     };
-    let shell_directory = shell_pid.and_then(start_dir::process_directory);
-    start_dir::resolve(source.directory.as_deref(), shell_directory, foreground)
+    let processes: Vec<_> = pids
+        .into_iter()
+        .flatten()
+        .filter_map(start_dir::process_directory)
+        .collect();
+    start_dir::resolve(source.directory.as_deref(), &processes)
 }
 
 #[tauri::command]
