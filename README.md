@@ -48,6 +48,9 @@ tab summaries and suggestions are off by default.
 - Cmd+K clears the active tab's screen and scrollback, keeping the line you are typing
   (the same as Clear Buffer in iTerm2). It does nothing while a full-screen program such
   as vim or less is showing; the scrollback is still there once you leave it
+- New tabs start in your home directory, or in the directory of the tab you open them from with
+  `terminal.new_tab_directory: current`. From a tab connected with ssh it is the local directory. On
+  Windows the directory is known only when the shell reports it (OSC 7)
 - Closing a tab (Cmd+W or ×) asks first when a command is still running in it (`"vim" is still
   running. Close this tab?`), or when its agent chat is answering or has queued messages. A tab
   waiting at the shell prompt closes at once. Turn it off with `terminal.confirm_close: false`.
@@ -326,6 +329,8 @@ terminal:
   # Ask before closing a tab where a command is still running, or whose agent chat
   # is answering or has queued messages.
   confirm_close: true
+  # Where a new tab starts: home, or current for the directory of the tab you open it from.
+  new_tab_directory: home
 
 # Global hotkeys. Set an empty string to disable one.
 hotkeys:

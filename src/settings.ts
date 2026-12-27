@@ -194,6 +194,16 @@ const SECTIONS: Section[] = [
           : "Asks when the tab's agent chat is answering or has queued messages. Running commands cannot be detected on Windows.",
         kind: "checkbox",
       },
+      {
+        path: "terminal.new_tab_directory",
+        label: "New tabs start in",
+        help: "The current tab's directory is the local one, also while the tab is connected with ssh. On Windows it is known only when the shell reports it (OSC 7).",
+        kind: "select",
+        options: [
+          ["home", "Home directory"],
+          ["current", "The current tab's directory"],
+        ],
+      },
     ],
   },
   {

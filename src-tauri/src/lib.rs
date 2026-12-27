@@ -16,6 +16,7 @@ mod quit;
 mod remote_drop;
 mod settings;
 mod shell_integration;
+mod start_dir;
 mod tab_summary;
 mod update;
 
@@ -42,7 +43,6 @@ struct PtySession {
     writer: Mutex<Box<dyn Write + Send>>,
     _child: Box<dyn ChildKiller + Send>,
     /// The PID the tab was started with (the shell)
-    #[cfg_attr(not(unix), allow(dead_code))]
     shell_pid: Option<u32>,
     /// Started with `-e`: the shell runs one command and exits, without ever showing a prompt
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -308,7 +308,12 @@ fn shell_label(shell: &std::path::Path) -> String {
         .unwrap_or_else(|| "shell".to_string())
 }
 
-fn shell_command(shell: &config::ShellConfig, launch: Option<&cli::LaunchRequest>) -> CommandBuilder {
+/// `start_dir` is where the shell starts when the command line did not name a directory
+fn shell_command(
+    shell: &config::ShellConfig,
+    launch: Option<&cli::LaunchRequest>,
+    start_dir: Option<std::path::PathBuf>,
+) -> CommandBuilder {
     let program = shell.resolve_command();
     let mut cmd = CommandBuilder::new(&program);
     for arg in &shell.args {
@@ -329,9 +334,16 @@ fn shell_command(shell: &config::ShellConfig, launch: Option<&cli::LaunchRequest
     for (key, value) in &shell.env {
         cmd.env(key, value);
     }
+    let start_dir =
+        start_dir.filter(|_| start_dir::found_from_anywhere(&program, cmd.get_env("PATH")));
+    if let Some(dir) = &start_dir {
+        // Shells take their path from PWD when it leads to the cwd. Without it, symbolic links are lost
+        cmd.env("PWD", dir);
+    }
     // The cwd of a GUI launch is /, so it cannot be used as the terminal's starting directory.
     if let Some(dir) = launch
         .and_then(|launch| launch.cwd.clone())
+        .or(start_dir)
         .or_else(dirs::home_dir)
     {
         cmd.cwd(dir);
@@ -381,8 +393,45 @@ fn pending_launches(app: AppHandle, window: WebviewWindow) -> Vec<LaunchInfo> {
     requests.iter().map(LaunchInfo::from).collect()
 }
 
+/// The tab a new tab is opened from, as it was when the user asked for the new one
+#[derive(serde::Deserialize)]
+struct SourceTab {
+    tab_id: u32,
+    /// The directory its shell last reported (OSC 7)
+    directory: Option<String>,
+}
+
+/// The directory of `source`, for `terminal.new_tab_directory: current`. `None` starts in the home
+/// directory
+fn source_directory(app: &AppHandle, source: SourceTab) -> Option<std::path::PathBuf> {
+    let pids = {
+        let app_state = app.state::<AppState>();
+        let sessions = app_state.sessions.lock().ok()?;
+        let session = sessions.get(source.tab_id as usize)?.as_ref()?;
+        #[cfg(unix)]
+        let foreground = session
+            .master
+            .process_group_leader()
+            .and_then(|pid| u32::try_from(pid).ok());
+        #[cfg(not(unix))]
+        let foreground: Option<u32> = None;
+        [session.shell_pid, foreground]
+    };
+    let processes: Vec<_> = pids
+        .into_iter()
+        .flatten()
+        .filter_map(start_dir::process_directory)
+        .collect();
+    start_dir::resolve(source.directory.as_deref(), &processes)
+}
+
 #[tauri::command]
-fn create_terminal(app: AppHandle, window: WebviewWindow, launch: Option<u32>) -> Result<u32, String> {
+fn create_terminal(
+    app: AppHandle,
+    window: WebviewWindow,
+    launch: Option<u32>,
+    source: Option<SourceTab>,
+) -> Result<u32, String> {
     let app_state = app.state::<AppState>();
     let launch = match launch {
         Some(id) => {
@@ -394,6 +443,12 @@ fn create_terminal(app: AppHandle, window: WebviewWindow, launch: Option<u32>) -
             Some(requests.remove(index))
         }
         None => None,
+    };
+    let start_dir = match app_state.config.config.terminal.new_tab_directory {
+        config::NewTabDirectory::Current if launch.is_none() => {
+            source.and_then(|source| source_directory(&app, source))
+        }
+        _ => None,
     };
     let mut sessions = app_state.sessions.lock().map_err(|e| e.to_string())?;
     let mut next_id = app_state.next_tab_id.lock().map_err(|e| e.to_string())?;
@@ -412,7 +467,7 @@ fn create_terminal(app: AppHandle, window: WebviewWindow, launch: Option<u32>) -
         })
         .map_err(|e| format!("Failed to open pty: {}", e))?;
 
-    let mut cmd = shell_command(&app_state.config.config.shell, launch.as_ref());
+    let mut cmd = shell_command(&app_state.config.config.shell, launch.as_ref(), start_dir);
     let integration = if window.label() == "main"
         // The OSC 133 boundaries are used by the chat's sharing scope and the Down command
         // suggestions (command-suggest.ts)

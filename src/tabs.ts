@@ -102,7 +102,7 @@ let mruOrder: number[] = [];
 /** Ctrl+Tab cycling state, set only while Ctrl is held */
 let cycle: { order: number[]; index: number } | null = null;
 let tabCreation = Promise.resolve();
-const queuedCreations = new Set<{ target: TabCreationTarget; launch?: LaunchInfo }>();
+const queuedCreations = new Set<{ target: TabCreationTarget; launch?: LaunchInfo; source?: Session }>();
 let lastCreationTarget: TabCreationTarget | undefined;
 /**
  * Ids of requests already turned (or being turned) into tabs. The same request can arrive both via
@@ -182,11 +182,12 @@ export function createTab(launch?: LaunchInfo): Promise<void> {
     ? lastCreationTarget
     : { group: activeGroup, anchor: activeTab() ?? activeGroup?.[0] };
   lastCreationTarget = target;
-  const request = { target, launch };
+  // Chosen now, not when its turn in the queue comes: by then another tab may be active
+  const request = { target, launch, source: launch ? undefined : sourceSession() };
   queuedCreations.add(request);
   const opening = tabCreation.then(() => {
     queuedCreations.delete(request);
-    return openTab(request.target, request.launch);
+    return openTab(request.target, request.launch, request.source);
   }).finally(() => {
     if (!hasPendingCreates()) {
       lastCreationTarget = undefined;
@@ -196,7 +197,16 @@ export function createTab(launch?: LaunchInfo): Promise<void> {
   return opening;
 }
 
-async function openTab(target: TabCreationTarget, launch?: LaunchInfo): Promise<void> {
+/**
+ * The tab a new one is opened from. With an empty pane focused (a click on it moves the focus there first),
+ * that is the tab of the group used last
+ */
+function sourceSession(): Session | undefined {
+  const lastUsed = () => mruOrder.map(findTab).find((tab) => tab && groupOf(tab) === activeGroup);
+  return (activeTab() ?? lastUsed())?.session;
+}
+
+async function openTab(target: TabCreationTarget, launch?: LaunchInfo, source?: Session): Promise<void> {
   clearEmptyNotice();
   elements.terminalsContainer
     .querySelectorAll(":scope > .startup-error, :scope > .pane > .startup-error")
@@ -214,7 +224,7 @@ async function openTab(target: TabCreationTarget, launch?: LaunchInfo): Promise<
 
   let session: Session;
   try {
-    session = await startSession(element, appConfig, launch?.id);
+    session = await startSession(element, appConfig, launch?.id, source);
   } catch (e) {
     console.error("Failed to create terminal:", e);
     element.remove();

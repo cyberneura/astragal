@@ -210,11 +210,14 @@ async function registerPtyEvents(): Promise<void> {
 /**
  * @param launch The id of a request from the command line (`astragal -e`). The shell is started with the
  *   command and starting location that the Rust side holds
+ * @param source The tab this one is opened from. Whether its directory is used is up to Rust
+ *   (terminal.new_tab_directory, SourceTab in lib.rs)
  */
 export async function startSession(
   element: HTMLElement,
   config: AppConfig,
   launch?: number,
+  source?: Session,
 ): Promise<Session> {
   await setupPtyEvents();
 
@@ -257,7 +260,12 @@ export async function startSession(
 
   // On failure, remove what was registered so far. Otherwise a terminal that is never shown stays
   // subscribed to links and registered for mouse integration
-  const id = await invoke<number>("create_terminal", { launch: launch ?? null }).catch((e: unknown) => {
+  const id = await invoke<number>("create_terminal", {
+    launch: launch ?? null,
+    // The directory is read together with Rust's look at what runs in the tab: an older one could be
+    // the server's of an ssh that has just exited
+    source: source ? { tab_id: source.id, directory: source.context.workingDirectory } : null,
+  }).catch((e: unknown) => {
     links.dispose();
     mouse.dispose();
     terminal.dispose();
