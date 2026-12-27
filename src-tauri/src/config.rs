@@ -93,6 +93,9 @@ pub(crate) const CONFIG_TEMPLATE: &str = r##"# Astragal config file
 #   # Ask before closing a tab where a command is still running, or whose agent
 #   # chat is answering or has queued messages.
 #   confirm_close: true
+#   # Where a new tab starts: home, or current for the directory of the tab you
+#   # open it from.
+#   new_tab_directory: home
 
 # Global hotkeys. Set an empty string to disable one.
 # Modifiers: Control / Option (Alt) / Shift / Command (Cmd, Super).
@@ -529,6 +532,15 @@ impl Default for AiConfig {
     }
 }
 
+/// Where a new tab starts (`terminal.new_tab_directory`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NewTabDirectory {
+    Home,
+    /// The directory of the tab it is opened from
+    Current,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TerminalConfig {
@@ -538,6 +550,7 @@ pub struct TerminalConfig {
     /// Whether to ask before closing a tab where a command is still running (foreground.rs) or
     /// whose agent chat is not idle. A tab at the shell's prompt closes without asking.
     pub confirm_close: bool,
+    pub new_tab_directory: NewTabDirectory,
 }
 
 impl Default for TerminalConfig {
@@ -545,6 +558,7 @@ impl Default for TerminalConfig {
         Self {
             close_on_exit: true,
             confirm_close: true,
+            new_tab_directory: NewTabDirectory::Home,
         }
     }
 }
@@ -1266,6 +1280,11 @@ mod tests {
         };
         assert!(parse("terminal:\n  close_on_exit: false\n").terminal.confirm_close);
         assert!(!parse("terminal:\n  confirm_close: false\n").terminal.confirm_close);
+        assert_eq!(parse("terminal: {}\n").terminal.new_tab_directory, NewTabDirectory::Home);
+        assert_eq!(
+            parse("terminal:\n  new_tab_directory: current\n").terminal.new_tab_directory,
+            NewTabDirectory::Current
+        );
     }
 
     #[test]

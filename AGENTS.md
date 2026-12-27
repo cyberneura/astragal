@@ -34,6 +34,7 @@ Japanese stays only where it is data: test inputs for CJK width, full-width text
 | `src/pane-layout.ts` | Split panes: the grid size from the breakpoints and which session goes in which slot (pure; tested by `pnpm test:panes`). `tabs.ts` applies it to the DOM |
 | `src/visible-renderers.ts` / `src/webgl.ts` | Drawing with WebGL: which terminals get it (pure; tested by `pnpm test:renderers`) / turning the xterm addon on and off for one terminal |
 | `src/search.ts` / `src/search-long-lines.ts` | The Cmd+F search bar (xterm-addon-search). One per window; it searches the active tab / keeps the addon fast on lines that wrap over thousands of rows |
+| `src-tauri/src/start_dir.rs` | The directory a new tab starts in with `terminal.new_tab_directory: current` |
 | `src/close-question.ts` / `src/close-confirm.ts` / `src-tauri/src/foreground.rs` | The question before closing a busy tab (what to ask, pure; tested by `pnpm test:close` / the dialog / the pty's foreground command) |
 | `src/main.ts` / `src/small.ts` | Entry points for the main window / the popover |
 | `src/about.ts` / `src/built.ts` / `src-tauri/src/about.rs` | The window opened from About in the tray menu. Shows the build time in local time below the version (`built_at` / `zone` from `app_info`; the line is formatted in `built.ts`) |
@@ -233,6 +234,20 @@ exit uses. A new user action that closes a tab must call `requestCloseTab`.
   `isCloseConfirmOpen()`. Cmd+W is still swallowed there, or it would reach Close Window in the app menu
 - Focus is on the dialog and not on Close, so a space typed for the shell does not press it. Enter closes the tab
 - **Not yet verified on a real machine**
+
+## Directory of a new tab (CYBERNEURA-DEV-1664)
+
+With `terminal.new_tab_directory: current` a tab starts in the directory of the tab it is opened from.
+
+- The front end sends the source tab with every new tab (`sourceSession` in `tabs.ts`), chosen when the user asks, not when
+  the creation queue gets to it. **Only Rust reads the setting and decides** (`source_directory` in `lib.rs`)
+- Order: the directory reported with OSC 7, the shell process's cwd (macOS `proc_pidinfo`, Linux `/proc`; Windows has
+  neither the API nor an integration), home. OSC 7 is tab output, so `start_dir::resolve` checks that the directory exists
+  and can be entered; the shell would not start otherwise. While ssh or mosh is in the foreground OSC 7 is
+  skipped, since the server's path may exist here too. `foreground_ssh` is not used for this: it only knows the ssh
+  commands scp can follow. On Windows only drive paths are taken (`//server/share` would connect to the server)
+- A `shell.command` given as a relative path keeps starting in home, where it has always been looked up
+- A tab from the command line never looks at the source tab: `--working-directory` or the caller's directory decides
 
 ## Split panes (CYBERNEURA-DEV-1477)
 
