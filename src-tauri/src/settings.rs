@@ -67,6 +67,7 @@ pub struct SettingsSnapshot {
     /// Whether there are hand-written comments. The user is asked once before saving
     pub has_comments: bool,
     pub min_interval_seconds: u64,
+    pub max_notify_seconds: u64,
     pub max_context_turns: usize,
 }
 
@@ -150,6 +151,7 @@ pub fn snapshot(path: &Path, overridden: &[String]) -> SettingsSnapshot {
         openai_api_key: secret(OPENAI_API_KEY, None),
         has_comments: false,
         min_interval_seconds: config::MIN_TAB_SUMMARY_INTERVAL_SECS,
+        max_notify_seconds: config::MAX_NOTIFY_SECS,
         max_context_turns: MAX_CONTEXT_TURNS,
     };
     match read_local(path) {

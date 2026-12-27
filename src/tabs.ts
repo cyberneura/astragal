@@ -256,8 +256,12 @@ async function openTab(target: TabCreationTarget, launch?: LaunchInfo, source?: 
 
   const name = tabLabel(launch);
   const { button, label, mark } = createTabButton(session.id, name);
-  // A tab opened with -e is named after its command, which must not end up in a notification
-  nameInNotifications(session.id, launch?.label ? appConfig.shell_name : name);
+  // Notifications must not have the command or its output in them. A tab opened with -e is named after its
+  // command, and the names given by an AI tool (trackTab below) are made from the output, so neither is used
+  invoke("set_tab_name", {
+    tabId: session.id,
+    name: launch?.label ? appConfig.shell_name : name,
+  }).catch(console.error);
   // The bubble shown on hover (tab-tooltip.ts). Without a summary it shows the full -e command
   let tooltipSummary = "";
   attachTabTooltip(button, () => tooltipSummary || launch?.label || "");
@@ -277,8 +281,6 @@ async function openTab(target: TabCreationTarget, launch?: LaunchInfo, source?: 
     terminal: session.terminal,
     title: () => label.textContent ?? "",
     apply: (title, summary) => {
-      // An unchanged title can still be the command of -e
-      if (title !== label.textContent) nameInNotifications(session.id, title);
       label.textContent = title;
       tooltipSummary = summary;
       // A name change changes the tab's width, which also shifts the bubble shown for the tab to its right
@@ -305,10 +307,6 @@ async function openTab(target: TabCreationTarget, launch?: LaunchInfo, source?: 
     mruOrder.push(session.id);
     showGroup(activeGroup, activeTabId, layout.focused, true);
   }
-}
-
-function nameInNotifications(tabId: number, name: string): void {
-  invoke("set_tab_name", { tabId, name }).catch(console.error);
 }
 
 /** Put a dot on a tab that is not showing. render() takes it off when the tab is shown */

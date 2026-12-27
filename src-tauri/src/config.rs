@@ -106,7 +106,8 @@ pub(crate) const CONFIG_TEMPLATE: &str = r##"# Astragal config file
 # shells that print OSC 133 marks; elsewhere only bells work. A tab that is not
 # showing gets a dot (red when the command failed) until you open it. A notification
 # is shown when Astragal is not in front or the tab's window is hidden. It has the
-# tab's name, the outcome and the time taken, never the command or its output.
+# tab's first name (zsh 1), the outcome and the time taken, never the command or its
+# output.
 # notifications:
 #   mark_finished_commands: true
 #   mark_bells: true

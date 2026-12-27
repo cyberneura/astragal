@@ -65,6 +65,7 @@ interface Snapshot {
   openai_api_key: SecretState;
   has_comments: boolean;
   min_interval_seconds: number;
+  max_notify_seconds: number;
   max_context_turns: number;
 }
 
@@ -220,7 +221,7 @@ const SECTIONS: Section[] = [
       {
         path: "notifications.notify_long_command_seconds",
         label: "Notify about commands longer than (seconds)",
-        help: "Shows a notification when Astragal is not in front or the tab's window is hidden. It has the tab's name, the outcome and the time taken, never the command or its output. 0 turns it off.",
+        help: "Shows a notification when Astragal is not in front or the tab's window is hidden. It has the tab's first name (such as zsh 1), the outcome and the time taken, never the command or its output. 0 turns it off.",
         kind: "integer",
       },
       { path: "notifications.notify_bells", label: "Notify about bells", help: "At most one every 30 seconds for each tab.", kind: "checkbox" },
@@ -822,6 +823,9 @@ function buildControl(spec: FieldSpec, isLocked: boolean, refreshError: () => vo
 function numberProblem(path: string, value: number): string | undefined {
   if (path === "tab_summary.interval_seconds" && value < snapshot.min_interval_seconds) {
     return `Must be at least ${snapshot.min_interval_seconds} seconds.`;
+  }
+  if (path === "notifications.notify_long_command_seconds" && (value < 0 || value > snapshot.max_notify_seconds)) {
+    return `Must be between 0 and ${snapshot.max_notify_seconds}.`;
   }
   if (path === "agent_chat.context_turns" && (value < 0 || value > snapshot.max_context_turns)) {
     return `Must be between 0 and ${snapshot.max_context_turns}.`;

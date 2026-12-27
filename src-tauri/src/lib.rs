@@ -518,7 +518,7 @@ fn create_terminal(
     let notifications = config.notifications.clone();
     std::thread::spawn(move || {
         let mut scanner = activity::Scanner::new();
-        let mut gate = notify::Gate::default();
+        let gate = Arc::new(Mutex::new(notify::Gate::default()));
         let mut buf = [0u8; 4096];
         loop {
             match reader.read(&mut buf) {
@@ -543,7 +543,7 @@ fn create_terminal(
                             session_id,
                             activity,
                             &notifications,
-                            &mut gate,
+                            &gate,
                         );
                     }
                 }
@@ -626,7 +626,7 @@ fn report_activity(
     tab_id: u32,
     activity: activity::Activity,
     config: &config::NotificationsConfig,
-    gate: &mut notify::Gate,
+    gate: &Arc<Mutex<notify::Gate>>,
 ) {
     use activity::Activity;
     let mark = match activity {
@@ -638,9 +638,29 @@ fn report_activity(
     if let Some(kind) = mark {
         let _ = app.emit_to(label, "tab-activity", TabActivity { tab_id, kind });
     }
-    if !gate.admits(activity, config, Instant::now(), || user_is_away(app, label)) {
+    let asks = gate
+        .lock()
+        .is_ok_and(|mut gate| gate.asks(activity, config, Instant::now()));
+    if !asks {
         return;
     }
+    let (handle, label, gate) = (app.clone(), label.to_string(), Arc::clone(gate));
+    // Queued, not waited for (see `notify::Gate`)
+    let queued = app.run_on_main_thread(move || {
+        let away = user_is_away(&handle, &label);
+        if let Ok(mut gate) = gate.lock() {
+            gate.answer(activity, away, Instant::now());
+        }
+        if away {
+            notify_activity(&handle, &label, tab_id, activity);
+        }
+    });
+    if let Err(e) = queued {
+        eprintln!("astragal: failed to notify about a tab: {e}");
+    }
+}
+
+fn notify_activity(app: &AppHandle, label: &str, tab_id: u32, activity: activity::Activity) {
     let name = {
         let state = app.state::<AppState>();
         let Ok(sessions) = state.sessions.lock() else {
@@ -653,12 +673,11 @@ fn report_activity(
         }
     };
     let (title, body) = notify::text(&name, activity);
-    notify::show(app, label, tab_id, title, body);
+    notify::show(app, label, tab_id, &title, &body);
 }
 
-/// Whether the user cannot be looking at the window: it is hidden, or another app is in front.
-///
-/// Asks the main thread, so it must not be called while holding a lock the main thread may want.
+/// Whether the user cannot be looking at the window: it is hidden, or another app is in front. Called on the
+/// main thread (elsewhere it would wait for that thread)
 fn user_is_away(app: &AppHandle, label: &str) -> bool {
     let visible = app
         .get_webview_window(label)
@@ -691,7 +710,7 @@ fn reveal_tab(app: &AppHandle, label: &str, tab_id: u32) {
     }
 }
 
-/// The name a notification gives the tab
+/// The name a notification gives the tab. Never a name made from the command or the output
 #[tauri::command]
 fn set_tab_name(app: AppHandle, tab_id: u32, name: String) -> Result<(), String> {
     let app_state = app.state::<AppState>();
@@ -2553,8 +2572,11 @@ pub fn run() {
                     .state::<AppState>()
                     .notification_clicked_at
                     .lock()
-                    .is_ok_and(|clicked| {
-                        clicked.is_some_and(|at| at.elapsed() < NOTIFICATION_REOPEN_WINDOW)
+                    .is_ok_and(|mut clicked| {
+                        // Only one reopen belongs to the click; the next is the Dock icon
+                        clicked
+                            .take()
+                            .is_some_and(|at| at.elapsed() < NOTIFICATION_REOPEN_WINDOW)
                     });
                 if !from_notification {
                     let _ = show_window(app.clone());

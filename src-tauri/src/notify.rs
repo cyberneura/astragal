@@ -11,50 +11,47 @@ use tauri::AppHandle;
 
 /// Shortest time between two bell notifications of the same tab
 const BELL_INTERVAL: Duration = Duration::from_secs(30);
-/// Shortest time between two looks at the windows for a bell. A program can ring without end, and each
-/// look waits for the main thread
-const BELL_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// Characters of the tab's name kept
 const NAME_MAX_CHARS: usize = 60;
 
-/// Decides which activities of one tab are worth a notification
+/// Decides which activities of one tab are worth a notification, in two steps: `asks` on the thread that
+/// reads the pty, then `answer` on the main thread, which knows whether the user is away. The first must
+/// never wait for the second. Closing a tab on Windows makes the main thread wait for the output to be
+/// read, and both would wait forever.
 #[derive(Default)]
 pub struct Gate {
-    bell_checked: Option<Instant>,
+    /// A bell is waiting for its answer. A program can ring without end; one question at a time is enough
+    bell_asked: bool,
     bell_shown: Option<Instant>,
 }
 
 impl Gate {
-    /// `away` tells whether the user cannot be looking at the tab's window. It is only asked when the
-    /// answer matters.
-    pub fn admits(
-        &mut self,
-        activity: Activity,
-        config: &NotificationsConfig,
-        now: Instant,
-        away: impl FnOnce() -> bool,
-    ) -> bool {
+    /// Whether the activity deserves a notification if the user is away
+    pub fn asks(&mut self, activity: Activity, config: &NotificationsConfig, now: Instant) -> bool {
         match activity {
             Activity::Finished { elapsed, .. } => {
                 let threshold = config.notify_long_command_seconds;
-                threshold > 0 && elapsed >= Duration::from_secs(threshold) && away()
+                threshold > 0 && elapsed >= Duration::from_secs(threshold)
             }
             Activity::Bell => {
-                let within = |last: Option<Instant>, interval| {
-                    last.is_some_and(|last| now.saturating_duration_since(last) < interval)
-                };
-                if !config.notify_bells
-                    || within(self.bell_shown, BELL_INTERVAL)
-                    || within(self.bell_checked, BELL_CHECK_INTERVAL)
-                {
+                let recent = self
+                    .bell_shown
+                    .is_some_and(|shown| now.saturating_duration_since(shown) < BELL_INTERVAL);
+                if !config.notify_bells || recent || self.bell_asked {
                     return false;
                 }
-                self.bell_checked = Some(now);
-                if !away() {
-                    return false;
-                }
-                self.bell_shown = Some(now);
+                self.bell_asked = true;
                 true
+            }
+        }
+    }
+
+    /// Takes the answer to `asks`
+    pub fn answer(&mut self, activity: Activity, away: bool, now: Instant) {
+        if activity == Activity::Bell {
+            self.bell_asked = false;
+            if away {
+                self.bell_shown = Some(now);
             }
         }
     }
@@ -112,15 +109,9 @@ fn parse_identifier(identifier: &str) -> Option<(&str, u32)> {
 }
 
 /// Shows a notification. A newer one of the same tab takes the place of the older one. Clicking it shows
-/// the tab.
-pub fn show(app: &AppHandle, label: &str, tab_id: u32, title: String, body: String) {
-    let handle = app.clone();
-    let identifier = identifier(label, tab_id);
-    // Not the thread that reads the pty: the OS's notification service can take its time to answer
-    let shown = app.run_on_main_thread(move || platform::show(&handle, &identifier, &title, &body));
-    if let Err(e) = shown {
-        eprintln!("astragal: failed to show a notification: {e}");
-    }
+/// the tab. Called on the main thread.
+pub fn show(app: &AppHandle, label: &str, tab_id: u32, title: &str, body: &str) {
+    platform::show(app, &identifier(label, tab_id), title, body);
 }
 
 fn clicked(app: &AppHandle, identifier: &str) {
@@ -235,14 +226,13 @@ mod tests {
     }
 
     #[test]
-    fn only_long_commands_are_told_and_only_when_away() {
+    fn only_long_commands_are_told() {
         let config = NotificationsConfig::default();
         let now = Instant::now();
         let mut gate = Gate::default();
-        assert!(gate.admits(finished(Some(0), 20), &config, now, || true));
-        assert!(gate.admits(finished(Some(1), 3600), &config, now, || true));
-        assert!(!gate.admits(finished(Some(0), 3600), &config, now, || false));
-        assert!(!gate.admits(finished(Some(0), 19), &config, now, || panic!("not asked")));
+        assert!(gate.asks(finished(Some(0), 20), &config, now));
+        assert!(gate.asks(finished(Some(1), 3600), &config, now));
+        assert!(!gate.asks(finished(Some(1), 19), &config, now));
     }
 
     #[test]
@@ -251,7 +241,7 @@ mod tests {
             notify_long_command_seconds: 0,
             ..Default::default()
         };
-        assert!(!Gate::default().admits(finished(Some(0), 3600), &config, Instant::now(), || true));
+        assert!(!Gate::default().asks(finished(Some(0), 3600), &config, Instant::now()));
     }
 
     #[test]
@@ -260,23 +250,24 @@ mod tests {
         let start = Instant::now();
         let at = |secs| start + Duration::from_secs(secs);
         let mut gate = Gate::default();
-        assert!(gate.admits(Activity::Bell, &config, at(0), || true));
-        for secs in 1..30 {
-            assert!(!gate.admits(Activity::Bell, &config, at(secs), || panic!("not asked")));
-        }
-        assert!(gate.admits(Activity::Bell, &config, at(30), || true));
+        assert!(gate.asks(Activity::Bell, &config, at(0)));
+        assert!(!gate.asks(Activity::Bell, &config, at(0)), "still waiting for the answer");
+        gate.answer(Activity::Bell, true, at(0));
+        assert!(!gate.asks(Activity::Bell, &config, at(29)));
         // A command that finishes in between is still told
-        assert!(gate.admits(finished(Some(0), 25), &config, at(31), || true));
+        assert!(gate.asks(finished(Some(0), 25), &config, at(29)));
+        gate.answer(finished(Some(0), 25), true, at(29));
+        assert!(gate.asks(Activity::Bell, &config, at(30)));
     }
 
     #[test]
     fn a_bell_the_user_was_there_for_does_not_hold_back_the_next_one() {
         let config = NotificationsConfig::default();
-        let start = Instant::now();
+        let now = Instant::now();
         let mut gate = Gate::default();
-        assert!(!gate.admits(Activity::Bell, &config, start, || false));
-        assert!(!gate.admits(Activity::Bell, &config, start, || panic!("asked again at once")));
-        assert!(gate.admits(Activity::Bell, &config, start + Duration::from_secs(1), || true));
+        assert!(gate.asks(Activity::Bell, &config, now));
+        gate.answer(Activity::Bell, false, now);
+        assert!(gate.asks(Activity::Bell, &config, now));
     }
 
     #[test]
@@ -285,7 +276,7 @@ mod tests {
             notify_bells: false,
             ..Default::default()
         };
-        assert!(!Gate::default().admits(Activity::Bell, &config, Instant::now(), || true));
+        assert!(!Gate::default().asks(Activity::Bell, &config, Instant::now()));
     }
 
     #[test]

@@ -265,8 +265,13 @@ With `terminal.new_tab_directory: current` a tab starts in the directory of the 
   mark off. The kinds turned off in the config are not sent
 - The notification: only when the user is away (`user_is_away`: the window is hidden or minimized, or no window of Astragal has
   the focus). So a tab on screen is notified about too when another app is in front. Bells: at most one per 30 seconds and tab
-- **The command and its output must not get into a notification.** The name comes from the front end (`set_tab_name`), and a tab
-  opened with `-e` sends the shell's name, because its label is the command
+- **The command and its output must not get into a notification.** The name is the one the tab got when it was
+  opened (`set_tab_name`): the names of tab-summary.ts are made from the output. For a tab opened with `-e`, whose label is the
+  command, it is the shell's name
+- **The thread that reads the pty must never wait for the main thread** (`notify::Gate`), which is what asking a window
+  anything does there. On Windows closing a tab makes the main thread wait for that thread to drain the output
+- A shell on a server that prints OSC 133 ends the count of the ssh around it, so the end of that ssh is not noticed (its own
+  commands are)
 - tauri-plugin-notification is not used: it does not tell about clicks. macOS goes through `NSUserNotificationCenter`
   directly, Windows through the crate the plugin uses. The identifier has the PID, so that a notification of an earlier run does not
   open an unrelated tab. Development builds have no bundle / Start menu entry and show nothing

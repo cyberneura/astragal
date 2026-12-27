@@ -55,7 +55,8 @@ tab summaries and suggestions are off by default.
   It gets a yellow dot when a program rings the bell. The dot goes away when you open the tab
 - When Astragal is not in front, or the tab's window is hidden (the popover hides as you click elsewhere),
   a notification tells about bells and about commands that took 20 seconds or more. Click it to go to the
-  tab. It has the tab's name, the outcome and the time taken, never the command or its output. Change the
+  tab. It has the tab's first name (such as `zsh 1`, not one given by an AI tool), the outcome and the time
+  taken, never the command or its output. Change the
   time, or turn off any of these, under Notifications in Settings or `notifications` in the config file.
   Commands are followed in zsh, and in shells that print OSC 133 marks; elsewhere only bells work
 - Closing a tab (Cmd+W or ×) asks first when a command is still running in it (`"vim" is still
