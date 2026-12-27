@@ -701,6 +701,41 @@ html, body {
   cursor: default;
 }
 
+/* ── Close Confirmation ───────────────────────────────────────────────────── */
+
+/* The text and buttons share the .drop-* styles above */
+#close-confirm {
+  width: min(400px, calc(100% - 28px));
+  margin: auto;
+  padding: 14px;
+  background: #2a2a2a;
+  border: 1px solid #3a3a3a;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 50%);
+  color: #e6e6e6;
+  font-size: 13px;
+  outline: none;
+}
+
+#close-confirm[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#close-confirm::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.close-confirm-details {
+  color: #bdbdbd;
+  font-size: 12px;
+}
+
+.close-confirm-details:empty {
+  display: none;
+}
+
 /* ── Startup Error ────────────────────────────────────────────────────────── */
 
 .startup-error,

@@ -90,6 +90,9 @@ pub(crate) const CONFIG_TEMPLATE: &str = r##"# Astragal config file
 #   # A shell that exits before you type anything in that tab keeps its tab
 #   # either way, so a shell that fails to start stays readable.
 #   close_on_exit: true
+#   # Ask before closing a tab where a command is still running, or whose agent
+#   # chat is answering or has queued messages.
+#   confirm_close: true
 
 # Global hotkeys. Set an empty string to disable one.
 # Modifiers: Control / Option (Alt) / Shift / Command (Cmd, Super).
@@ -532,12 +535,16 @@ pub struct TerminalConfig {
     /// Whether to close the tab when the shell exits. When false, the tab only notes that the shell
     /// exited and stays open (for when you want to copy the output).
     pub close_on_exit: bool,
+    /// Whether to ask before closing a tab where a command is still running (foreground.rs) or
+    /// whose agent chat is not idle. A tab at the shell's prompt closes without asking.
+    pub confirm_close: bool,
 }
 
 impl Default for TerminalConfig {
     fn default() -> Self {
         Self {
             close_on_exit: true,
+            confirm_close: true,
         }
     }
 }
@@ -1250,6 +1257,15 @@ mod tests {
         // Assert
         assert!(default_config.terminal.close_on_exit);
         assert!(!config.terminal.close_on_exit);
+    }
+
+    #[test]
+    fn closing_a_busy_tab_asks_unless_turned_off() {
+        let parse = |text: &str| -> Config {
+            serde_yaml::from_value(Value::Mapping(mapping(text))).expect("should parse")
+        };
+        assert!(parse("terminal:\n  close_on_exit: false\n").terminal.confirm_close);
+        assert!(!parse("terminal:\n  confirm_close: false\n").terminal.confirm_close);
     }
 
     #[test]

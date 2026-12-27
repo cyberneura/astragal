@@ -7,6 +7,7 @@ mod cli;
 mod command_suggest;
 mod config;
 mod crash_log;
+mod foreground;
 mod mouse_integration;
 #[cfg(target_os = "macos")]
 mod objc_exception;
@@ -40,6 +41,12 @@ struct PtySession {
     master: Box<dyn MasterPty + Send>,
     writer: Mutex<Box<dyn Write + Send>>,
     _child: Box<dyn ChildKiller + Send>,
+    /// The PID the tab was started with (the shell)
+    #[cfg_attr(not(unix), allow(dead_code))]
+    shell_pid: Option<u32>,
+    /// Started with `-e`: the shell runs one command and exits, without ever showing a prompt
+    #[cfg_attr(not(unix), allow(dead_code))]
+    one_command: bool,
     _integration: Option<shell_integration::Integration>,
 }
 
@@ -480,6 +487,8 @@ fn create_terminal(app: AppHandle, window: WebviewWindow, launch: Option<u32>) -
         }
     });
 
+    let shell_pid = child.process_id();
+
     // Windows' ConPTY does not close the output pipe when the shell exits, only when the pseudo
     // console is closed (portable-pty's ClosePseudoConsole runs when master is dropped).
     // Using the reader thread's EOF as the exit signal would leave exited tabs forever.
@@ -503,6 +512,8 @@ fn create_terminal(app: AppHandle, window: WebviewWindow, launch: Option<u32>) -
         master: pair.master,
         writer: Mutex::new(writer),
         _child: child,
+        shell_pid,
+        one_command: launch.as_ref().is_some_and(|l| l.exec.is_some()),
         _integration: integration,
     };
 
@@ -623,6 +634,39 @@ fn close_terminal(app: AppHandle, tab_id: u32) -> Result<(), String> {
         *slot = None;
     }
     Ok(())
+}
+
+/// The command running in the foreground of the tab, for the question before closing it
+/// (foreground.rs). `None` at the shell's prompt, and always on Windows (ConPTY does not tell)
+#[tauri::command]
+fn running_command(
+    app: AppHandle,
+    tab_id: u32,
+) -> Result<Option<foreground::RunningCommand>, String> {
+    #[cfg(unix)]
+    {
+        // Input and output of every tab wait for this lock, so the process is read after letting go
+        let (leader, shell, one_command) = {
+            let app_state = app.state::<AppState>();
+            let sessions = app_state.sessions.lock().map_err(|e| e.to_string())?;
+            let Some(Some(session)) = sessions.get(tab_id as usize) else {
+                return Err(format!("No session for tab_id {}", tab_id));
+            };
+            (
+                session.master.process_group_leader(),
+                session.shell_pid,
+                session.one_command,
+            )
+        };
+        Ok(foreground::running_command(leader, shell, one_command, |pid| {
+            remote_drop::process_args(pid).map(|(argv, _)| argv)
+        }))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (app, tab_id);
+        Ok(None)
+    }
 }
 
 // ── Drop to Remote (scp) ─────────────────────────────────────────────────────
@@ -2306,6 +2350,7 @@ pub fn run() {
             write_stdin,
             resize_terminal,
             close_terminal,
+            running_command,
             remote_drop_target,
             remote_drop_upload,
             toggle_window,

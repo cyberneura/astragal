@@ -20,7 +20,7 @@ import type { CommandSuggestConfig } from "./command-suggest";
 
 export interface AppConfig {
   font: { family: string; size: number };
-  terminal: { close_on_exit: boolean };
+  terminal: { close_on_exit: boolean; confirm_close: boolean };
   theme: Record<string, string>;
   shell_name: string;
   config_path: string;
