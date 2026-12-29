@@ -31,6 +31,7 @@ test('queries and visibility belong to each terminal', () => {
     },
   });
   const source = readFileSync(new URL('../src/search.ts', import.meta.url), 'utf8')
+    .replace(/\r\n/g, '\n')
     .replace(/^import .*;\n/gm, '');
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const context = { exports: {}, document, IS_WINDOWS: false, shortcutLabel: (a) => a };
