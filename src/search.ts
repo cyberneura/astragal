@@ -7,8 +7,8 @@ import type { Session } from "./terminal";
 
 // ── Terminal Search (Cmd+F) ──────────────────────────────────────────────────
 //
-// One search bar per window, searching the active tab's terminal.
-// Switching tabs clears the highlights of the previous tab and searches the new tab for the same term.
+// One shared DOM bar displays the active terminal's own query and visibility.
+// Session keys are weak so closing a terminal also releases its search state.
 // Each window runs in its own JS context, so the state is kept in module variables.
 
 /**
@@ -61,6 +61,14 @@ let getActiveSession: () => Session | undefined;
 let searchedSession: Session | null = null;
 /** Sessions whose count is already subscribed. Subscribe only once per session */
 const subscribed = new WeakSet<Session>();
+const states = new WeakMap<Session, { term: string; open: boolean }>();
+let displayedSession: Session | undefined;
+
+function saveSearchState(): void {
+  if (displayedSession) {
+    states.set(displayedSession, { term: input.value, open: !bar.hidden });
+  }
+}
 
 function button(label: string, title: string, onClick: () => void): HTMLButtonElement {
   const el = document.createElement("button");
@@ -103,7 +111,11 @@ export function initSearch(container: HTMLElement, activeSession: () => Session 
   );
   container.appendChild(bar);
 
-  input.addEventListener("input", () => runSearch(true));
+  input.addEventListener("input", () => {
+    saveSearchState();
+    runSearch(true);
+  });
+  syncSearchWithActiveTab();
   input.addEventListener("keydown", handleInputKeydown);
 }
 
@@ -135,12 +147,17 @@ export function openSearch(): void {
   if (!bar) {
     return;
   }
+  syncSearchWithActiveTab();
+  if (!getActiveSession()) {
+    return;
+  }
   if (bar.hidden) {
     const selection = getActiveSession()?.terminal.getSelection() ?? "";
     if (selection && !selection.includes("\n")) {
       input.value = selection;
     }
     bar.hidden = false;
+    saveSearchState();
     runSearch(true);
   }
   input.focus();
@@ -158,6 +175,7 @@ export function closeSearch(): void {
     return;
   }
   bar.hidden = true;
+  saveSearchState();
   clearSearchedSession();
   count.textContent = "";
   getActiveSession()?.terminal.focus();
@@ -168,34 +186,43 @@ export function closeSearch(): void {
  * term remains, open the bar and search (the Cmd+G behavior).
  */
 export function findInTerminal(direction: 1 | -1): void {
-  if (!bar || !input.value) {
+  if (!bar) {
+    return;
+  }
+  syncSearchWithActiveTab();
+  if (!input.value) {
     return;
   }
   if (bar.hidden) {
     bar.hidden = false;
   }
+  saveSearchState();
   runSearch(false, direction);
 }
 
-/**
- * Call when the active tab changes. Clears the previous tab's highlights and, if the search bar is open,
- * searches the new tab for the same term.
- */
+/** Restore the active terminal's query and visibility without copying another tab's search. */
 export function syncSearchWithActiveTab(): void {
   if (!bar) {
     return;
   }
   const session = getActiveSession();
-  if (searchedSession && searchedSession !== session) {
-    clearSearchedSession();
-  }
-  if (bar.hidden) {
+  if (session === displayedSession) {
     return;
   }
-  if (session) {
+  const hadInputFocus = document.activeElement === input;
+  saveSearchState();
+  clearSearchedSession();
+  displayedSession = session;
+  const state = session ? states.get(session) : undefined;
+  input.value = state?.term ?? "";
+  bar.hidden = !(state?.open ?? false);
+  count.textContent = "";
+  bar.classList.remove("no-results");
+  if (!bar.hidden) {
     runSearch(true);
-  } else {
-    count.textContent = "";
+  } else if (hadInputFocus) {
+    input.blur();
+    session?.terminal.focus();
   }
 }
 
