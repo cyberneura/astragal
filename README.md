@@ -43,7 +43,8 @@ tab summaries and suggestions are off by default.
 - Cmd+F searches the terminal output (scrollback included) of the active tab, in both
   the main window and the popover. Enter / Shift+Enter (or Cmd+G / Cmd+Shift+G) jump to
   the next / previous match, and Esc closes the search bar. Text selected in the terminal
-  becomes the search term when the bar opens
+  becomes the search term when the bar opens. Each terminal keeps its own search term and
+  whether the search bar is open when switching tabs or panes
 - Each tab keeps the last 10,000 lines of scrollback (a wrapped line counts once per screen row)
 - Cmd+K clears the active tab's screen and scrollback, keeping the line you are typing
   (the same as Clear Buffer in iTerm2). It does nothing while a full-screen program such
