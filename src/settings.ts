@@ -11,6 +11,7 @@
 // - Font, theme and panes apply as soon as they are saved. Astragal reads everything else once
 //   at startup, so the save says when a restart is still needed (restart_needed).
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   formatMap,
   askAiUses,
@@ -39,6 +40,7 @@ import {
 } from "./settings-fields.ts";
 import { MAX_SPLITS } from "./pane-layout.ts";
 import { shortcutLabel } from "./platform.ts";
+import { leavePage, type LeaveResult, type UnsavedAnswer } from "./unsaved-changes.ts";
 
 type Config = Record<string, unknown>;
 
@@ -449,8 +451,11 @@ let detectTimer: ReturnType<typeof setTimeout> | undefined;
 let detectGeneration = 0;
 let commentsConfirmed = false;
 let dirty = false;
+/** Set while Edit as Text is shown instead of the form. */
+let textPage: { isDirty: () => boolean; save: () => Promise<boolean> } | null = null;
 
 const root = document.getElementById("settings")!;
+const footer = document.getElementById("settings-footer")!;
 const statusLine = document.getElementById("settings-status")!;
 
 // ── Small DOM helpers ────────────────────────────────────────────────────────
@@ -492,29 +497,43 @@ function setStatus(text: string, kind: "info" | "error" | "ok" = "info"): void {
   statusLine.dataset.kind = kind;
 }
 
-/** A modal yes/no question. window.confirm is not reliable in every webview. */
-function ask(message: string, confirmLabel: string): Promise<boolean> {
+/**
+ * A modal question. window.confirm is not reliable in every webview.
+ * The last choice is the primary button; Esc answers the first one.
+ */
+function choose<T>(message: string, choices: Array<{ label: string; value: T }>): Promise<T> {
   return new Promise((resolve) => {
     const dialog = el("dialog", { className: "settings-dialog" });
-    const done = (answer: boolean) => {
+    dialog.setAttribute("aria-label", message);
+    const done = (answer: T) => {
       dialog.close();
       dialog.remove();
       resolve(answer);
     };
     dialog.append(
       el("p", { textContent: message }),
-      el("div", { className: "settings-dialog-buttons" }, [
-        button("Cancel", () => done(false)),
-        button(confirmLabel, () => done(true), "primary"),
-      ]),
+      el(
+        "div",
+        { className: "settings-dialog-buttons" },
+        choices.map(({ label, value }, i) =>
+          button(label, () => done(value), i === choices.length - 1 ? "primary" : ""),
+        ),
+      ),
     );
     dialog.addEventListener("cancel", (event) => {
       event.preventDefault();
-      done(false);
+      done(choices[0].value);
     });
     document.body.append(dialog);
     dialog.showModal();
   });
+}
+
+function ask(message: string, confirmLabel: string): Promise<boolean> {
+  return choose(message, [
+    { label: "Cancel", value: false },
+    { label: confirmLabel, value: true },
+  ]);
 }
 
 // ── Values ───────────────────────────────────────────────────────────────────
@@ -1267,6 +1286,49 @@ function renderUnreadable(): void {
   );
 }
 
+/**
+ * Take no input while the page is being saved or replaced: what was typed meanwhile would be gone with the
+ * page, and a second save could start.
+ */
+async function freezePage<T>(work: () => Promise<T>): Promise<T> {
+  const focused = document.activeElement;
+  root.inert = footer.inert = true;
+  try {
+    return await work();
+  } finally {
+    root.inert = footer.inert = false;
+    // inert takes the focus away. The element is gone if the page was replaced
+    if (focused instanceof HTMLElement && focused.isConnected) focused.focus({ preventScroll: true });
+  }
+}
+
+/** Ask about unsaved edits before they would be lost. Every way off the page must go through this. */
+async function leaveCurrentPage(): Promise<LeaveResult> {
+  // Closing the window can be asked for at any time: with a question up, or during a save
+  if (root.inert || document.querySelector("dialog[open]")) return "stay";
+  // WebKit before Safari 15.4 cannot ask. An error here would leave a window that never closes
+  if (typeof HTMLDialogElement === "undefined") return hasUnsavedEdits() ? "discarded" : "clean";
+  return leavePage({
+    isDirty: hasUnsavedEdits,
+    ask: () =>
+      choose<UnsavedAnswer>("You have unsaved changes. Save them to the config file?", [
+        { label: "Cancel", value: "cancel" },
+        { label: "Discard Changes", value: "discard" },
+        { label: "Save", value: "save" },
+      ]),
+    save: () => (textPage ? textPage.save() : save()),
+  });
+}
+
+function hasUnsavedEdits(): boolean {
+  return textPage ? textPage.isDirty() : dirty;
+}
+
+async function openTextEditor(): Promise<void> {
+  if ((await leaveCurrentPage()) === "stay") return;
+  await freezePage(renderTextEditor);
+}
+
 async function renderTextEditor(): Promise<void> {
   let text: string;
   try {
@@ -1277,15 +1339,30 @@ async function renderTextEditor(): Promise<void> {
   }
   const area = el("textarea", { value: text, className: "settings-text", spellcheck: false });
   const message = el("p", { className: "field-error" });
-  const save = button("Save Text", async () => {
-    try {
-      const outcome = await invoke<SaveOutcome>("settings_save_text", { text: area.value });
-      await reload();
-      announceSaved(outcome);
-    } catch (e) {
-      message.textContent = describeSaveError(e);
-    }
-  }, "primary");
+  // Not `text`: a textarea turns CRLF into LF
+  let saved = area.value;
+  const isDirty = () => area.value !== saved;
+  const showState = () =>
+    setStatus(isDirty() ? "Editing the file as text. Unsaved changes." : "Editing the file as text.");
+  const saveText = () =>
+    freezePage(async () => {
+      let outcome: SaveOutcome;
+      try {
+        outcome = await invoke<SaveOutcome>("settings_save_text", { text: area.value });
+      } catch (e) {
+        message.textContent = describeSaveError(e);
+        return false;
+      }
+      saved = area.value;
+      await showSaved(outcome);
+      return true;
+    });
+  const back = async () => {
+    const left = await leaveCurrentPage();
+    // After a save the form is already back, with the result in the status line
+    if (left === "clean" || left === "discarded") await freezePage(reload);
+  };
+  area.addEventListener("input", showState);
   root.replaceChildren(
     el("div", { className: "settings-text-page" }, [
       el("p", {
@@ -1295,13 +1372,18 @@ async function renderTextEditor(): Promise<void> {
       }),
       area,
       message,
-      el("div", { className: "row" }, [button("Back to the Form", () => void reload()), save]),
+      el("div", { className: "row" }, [
+        button("Back to the Form", () => void back()),
+        button("Save Text", () => void saveText(), "primary"),
+      ]),
     ]),
   );
+  textPage = { isDirty, save: saveText };
+  dirty = false;
   saveButton.disabled = true;
   revertButton.disabled = true;
   textButton.disabled = true;
-  setStatus("Editing the file as text.");
+  showState();
 }
 
 function describeSaveError(e: unknown): string {
@@ -1309,6 +1391,16 @@ function describeSaveError(e: unknown): string {
   if (typeof error === "string") return error;
   if (error.kind === "failed") return error.message;
   return error.errors.map((item) => `${item.path}: ${item.message}`).join("\n");
+}
+
+/** The file is written. Failing to read it back must not look like a failed save */
+async function showSaved(outcome: SaveOutcome): Promise<void> {
+  try {
+    await reload();
+    announceSaved(outcome);
+  } catch (e) {
+    setStatus(`Saved, but the file could not be read again: ${String(e)}`, "error");
+  }
 }
 
 function announceSaved(outcome: SaveOutcome): void {
@@ -1321,7 +1413,14 @@ function announceSaved(outcome: SaveOutcome): void {
   document.getElementById("settings-restart")!.hidden = !outcome.restart_needed;
 }
 
-async function save(): Promise<void> {
+/** @returns false if nothing was saved */
+async function save(): Promise<boolean> {
+  // The Save button is off then, but the question about unsaved changes offers Save too
+  if (inputErrors.size > 0) {
+    showPageWithError();
+    updateSaveButton();
+    return false;
+  }
   if (snapshot.has_comments && !commentsConfirmed) {
     const name = snapshot.path.split(/[\\/]/).pop() ?? "config.yaml";
     const ok = await ask(
@@ -1329,7 +1428,7 @@ async function save(): Promise<void> {
         `A copy of the current file is kept as ${name}.bak if there is none yet.`,
       "Save Anyway",
     );
-    if (!ok) return;
+    if (!ok) return false;
     commentsConfirmed = true;
   }
   saveErrors.clear();
@@ -1341,9 +1440,12 @@ async function save(): Promise<void> {
     openai_api_key: secretChanges["ai_tools.openai.api_key"] ?? { action: "keep" },
   };
   try {
-    const outcome = await invoke<SaveOutcome>("settings_save", { request });
-    await reload();
-    announceSaved(outcome);
+    return await freezePage(async () => {
+      const outcome = await invoke<SaveOutcome>("settings_save", { request });
+      dirty = false;
+      await showSaved(outcome);
+      return true;
+    });
   } catch (e) {
     const error = e as SaveError | string;
     if (typeof error === "object" && error.kind === "invalid") {
@@ -1356,6 +1458,7 @@ async function save(): Promise<void> {
       setStatus(`Not saved: ${describeSaveError(e)}`, "error");
     }
     updateSaveButtonAfterError();
+    return false;
   }
 }
 
@@ -1371,6 +1474,7 @@ async function reload(): Promise<void> {
   inputErrors.clear();
   saveErrors.clear();
   dirty = false;
+  textPage = null;
   textButton.disabled = false;
   if (snapshot.error) {
     renderUnreadable();
@@ -1388,15 +1492,23 @@ async function reload(): Promise<void> {
 window.addEventListener("load", async () => {
   saveButton.addEventListener("click", () => void save());
   revertButton.addEventListener("click", () => void reload());
-  textButton.addEventListener("click", () => void renderTextEditor());
+  textButton.addEventListener("click", () => void openTextEditor());
   document.getElementById("settings-open")!.addEventListener("click", () => {
     invoke("settings_open_file").catch((e: unknown) => setStatus(`Could not open the file: ${String(e)}`, "error"));
   });
   document.getElementById("settings-restart")!.addEventListener("click", async () => {
+    if ((await leaveCurrentPage()) === "stay") return;
     if (await ask("Restart Astragal now? All open tabs and their shells are closed.", "Restart")) {
       invoke("settings_restart").catch((e: unknown) => setStatus(String(e), "error"));
     }
   });
+  // While this listener exists Tauri keeps the window open and leaves closing to the page
+  // (onCloseRequested destroys it unless prevented, which needs core:window:allow-destroy)
+  getCurrentWindow()
+    .onCloseRequested(async (event) => {
+      if ((await leaveCurrentPage()) === "stay") event.preventDefault();
+    })
+    .catch((e: unknown) => console.error("astragal: cannot ask before the settings window closes", e));
   try {
     await reload();
   } catch (e) {

@@ -474,6 +474,8 @@ global-hotkey cannot read) is shown as written and kept until you change it.
 - A file Astragal cannot read (a YAML error or an unknown key) is never overwritten. The
   window shows the error instead; fix it with Edit as Text or Open Config File. Edit as
   Text edits the file as it is, comments included, and only saves text Astragal can read.
+- Going between the form and Edit as Text, Restart Now and closing the window ask about
+  unsaved changes first: save them, discard them, or go back. Quitting Astragal does not.
 - The options are split into pages, chosen on the left. A page with an invalid field is
   marked in the list.
 - API key fields never show the key. You can keep the key in 1Password (recommended: the

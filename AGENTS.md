@@ -126,6 +126,11 @@ Design invariants:
 - The override test run (`settings_test_override`) returns only the number of keys. Even when the merged result cannot be used,
   it does not show the serde message (which may contain values), only the key names. Execution failures are also turned by
   `override_failure` into fixed text + exit code (the original error contains the full command and the child's stderr, which may include values)
+- **Anything that replaces the page or closes the window goes through `leaveCurrentPage`** (CYBERNEURA-DEV-1770), which
+  asks about unsaved edits (`leavePage` in `unsaved-changes.ts`, pure). Revert is the exception: it is the discard itself.
+  Closing uses `onCloseRequested`; Tauri then leaves the closing to the page, hence `core:window:allow-destroy` in the
+  capability. Quit (⌘Q, tray, app menu) is left out on purpose: it has its own question, and it must not depend on this
+  webview answering. Not verified on a real machine
 - The confirmation dialog is our own `<dialog>`, not `window.confirm` (confirm does not work in some webviews)
 - Global hotkeys (`hotkeyControl`): modifier toggles + key list, plus Record. **The screen must never show a hotkey
   other than the saved one.** `parseShortcut` returns `raw` for anything the toggles cannot show exactly (CmdOrCtrl,
