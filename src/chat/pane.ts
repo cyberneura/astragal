@@ -11,7 +11,7 @@ import { isExternalLink, LINK_ATTRIBUTE, renderMarkdown } from "../../vendor/bec
 import { handleCopyClick } from "../../vendor/beckwell-ai-chat/src/copy.ts";
 import { chatPrompt, pasteCommand, terminalInputText } from "./context";
 import { initChatTooltips } from "./tooltips";
-import { canDispatch, createQueued, mergeUp, rowsFor, takeNext, type QueuedMessage } from "./queue";
+import { canDispatch, createQueued, mergeUp, returnToQueue, rowsFor, takeNext, type QueuedMessage } from "./queue";
 import { shouldFollowBottom, type ScrollMetrics } from "./scroll";
 
 export interface AgentChatConfig {
@@ -256,6 +256,7 @@ export async function initAgentChat(appConfig: AppConfig, getSession: () => Sess
   await win.listen<{ id: number; line: string }>("agent_stderr", ({ payload }) => { const c = byProcess(payload.id); if (c) note(c, payload.line, true); });
   await win.listen<{ id: number; code: number | null }>("agent_exit", ({ payload }) => {
     const c = byProcess(payload.id); if (!c) return;
+    returnUnaccepted(c);
     c.ready = false; c.busy = false; c.stopped = true; c.inFlight = null;
     note(c, `Agent exited (${payload.code ?? "unknown status"}). Use New chat to reconnect.`, true);
   });
@@ -309,8 +310,7 @@ export function syncAgentChat(): void {
 /** What closing the tab would interrupt or lose (close-question.ts). Null if the tab has no chat */
 export function agentChatActivity(session: Session): ChatActivity | null {
   const c = conversations.get(session.id);
-  // A turn the agent refused is neither busy nor back in the queue until `afterIdle` runs
-  return c ? { busy: c.busy || c.inFlight !== null, queued: c.queue.length, draft: c.draft.trim() !== "" } : null;
+  return c ? { busy: answering(c), queued: c.queue.length, draft: c.draft.trim() !== "" } : null;
 }
 export function closeAgentChat(session: Session): void {
   const c = conversations.get(session.id); if (!c) return;
@@ -318,9 +318,18 @@ export function closeAgentChat(session: Session): void {
   if (c.process !== null) void invoke("agent_stop", { id: c.process }).catch(console.error);
   scheduleRender();
 }
+// The process is going away: what it has not accepted goes back to the queue. A started turn does not
+// (see `dispatch`). Call it before setting `stopped`, which makes `fail` do nothing.
+function returnUnaccepted(c: Conversation): void {
+  if (c.inFlight && !c.inFlight.started) c.inFlight.fail();
+}
+// Also true between going idle and `afterIdle` settling the turn: sending then would overwrite `inFlight`
+// and lose a refused message.
+function answering(c: Conversation): boolean { return c.busy || c.inFlight !== null; }
 async function restart(c: Conversation, resume: string | null = null): Promise<void> {
   if (c.starting) return;
   c.starting = true; c.queueHeld = true; scheduleRender();
+  returnUnaccepted(c);
   c.stopped = true; c.ready = false; c.busy = false; c.command = null; c.revision = null; c.inFlight = null;
   const old = c.process; c.process = null;
   if (old !== null) {
@@ -336,7 +345,8 @@ async function start(c: Conversation, resume: string | null = null): Promise<voi
   const live = () => c.process === id && !c.stopped && conversations.has(c.session.id);
   const host: ChatHost = {
     get items() { return c.items; },
-    push(item) { if (!live()) return; c.items.push(item); if (item.kind === "result") c.inFlight = null; if (item.kind === "result" && /^(success|completed)\b/.test(item.summary)) queueMicrotask(() => { if (live()) complete(c, item.finalText); }); scheduleRender(); },
+    // Output proves the turn started, even if the write that began it has not been confirmed yet
+    push(item) { if (!live()) return; c.items.push(item); if (c.inFlight) c.inFlight.started = true; if (item.kind === "result") c.inFlight = null; if (item.kind === "result" && /^(success|completed)\b/.test(item.summary)) queueMicrotask(() => { if (live()) complete(c, item.finalText); }); scheduleRender(); },
     note(text, level) { if (!live()) return; note(c, text, level === "error"); },
     scrollToBottom: scheduleRender,
     async write(payload) {
@@ -376,7 +386,7 @@ async function submit(): Promise<void> {
   const request = input.value.trim();
   // While the agent is answering (or starting), queue instead of sending. Also queue
   // behind messages still waiting so a new message never overtakes them.
-  if (c.busy || (c.starting && !c.stopped) || (c.queue.length > 0 && !c.queueHeld)) {
+  if (answering(c) || (c.starting && !c.stopped) || (c.queue.length > 0 && !c.queueHeld)) {
     if (!c.queue.length) c.queueHeld = false;
     c.queue.push(createQueued(request));
     c.draft = ""; input.value = "";
@@ -394,10 +404,12 @@ async function submit(): Promise<void> {
   render();
   await sending;
 }
-// Starts one message as a new turn. Returns null if it could not be started.
-// `onFailed` runs only if the write fails for the same agent process.
-function dispatch(c: Conversation, request: string, onFailed?: () => void): Promise<void> | null {
-  if (!c.ready || c.busy || !c.protocol) return null;
+// Starts one message as a new turn. Returns null if it could not be started; the caller still
+// has the text then. Once started, a message the agent never accepts (failed write, rejected
+// turn, process gone) goes back to the head of the queue on hold, not to the input: the user
+// may already be typing the next one there.
+function dispatch(c: Conversation, request: string): Promise<void> | null {
+  if (!c.ready || answering(c) || !c.protocol) return null;
   syncDirectory(c);
   if (c.followDirectory && (!c.session.context.workingDirectory || c.session.exited)) {
     note(c, "Waiting for a local terminal directory. Turn off Follow to use a fixed directory.", true);
@@ -414,7 +426,7 @@ function dispatch(c: Conversation, request: string, onFailed?: () => void): Prom
   c.busy = true;
   scheduleRender();
   // A failed turn holds the rest of the queue: later instructions usually depend on
-  // it. Only a message the agent never accepted goes back to the queue (onFailed);
+  // it. Only a message the agent never accepted goes back to the queue;
   // one that started may already have run commands and must not be resent.
   const record: InFlight = {
     started: false,
@@ -422,7 +434,7 @@ function dispatch(c: Conversation, request: string, onFailed?: () => void): Prom
       if (c.inFlight !== record || c.stopped || c.protocol !== protocol || c.process !== process) return;
       c.inFlight = null; c.busy = false; c.queueHeld = true;
       if (error !== undefined) note(c, String(error), true);
-      if (!record.started) onFailed?.();
+      if (!record.started) returnToQueue(c, request);
       scheduleRender();
     },
   };
@@ -445,13 +457,11 @@ function afterIdle(c: Conversation): void {
 }
 function pump(c: Conversation): void {
   if (!conversations.has(c.session.id)) return;
-  if (!canDispatch({ queued: c.queue.length, held: c.queueHeld, busy: c.busy, ready: c.ready, running: c.process !== null && !c.stopped, starting: c.starting })) return;
+  if (!canDispatch({ queued: c.queue.length, held: c.queueHeld, busy: answering(c), ready: c.ready, running: c.process !== null && !c.stopped, starting: c.starting })) return;
   const request = takeNext(c.queue);
   scheduleRender();
   if (request === null) return;
-  // Keep a message that was not sent and wait for Resume instead of retrying in a loop.
-  const restore = () => { c.queue.unshift(createQueued(request)); c.queueHeld = true; scheduleRender(); };
-  if (!dispatch(c, request, restore)) restore();
+  if (!dispatch(c, request)) { returnToQueue(c, request); scheduleRender(); }
 }
 async function interrupt(c: Conversation): Promise<void> {
   const protocol = c.protocol;
@@ -563,7 +573,7 @@ function render(): void {
     rendered = c; rows.clear(); log.replaceChildren(); input.value = c?.draft ?? ""; followBottom = true;
     if (c) { provider.value = c.provider; turns.value = String(c.turns); autoPaste.checked = c.autoPaste; cwd.value = c.cwd; }
   }
-  const queueing = !!c && (c.busy || (c.starting && !c.stopped) || (c.queue.length > 0 && !c.queueHeld));
+  const queueing = !!c && (answering(c) || (c.starting && !c.stopped) || (c.queue.length > 0 && !c.queueHeld));
   send.disabled = !c || (!c.ready && !queueing);
   const sendLabel = queueing ? shortcutLabel("Queue (⌘Enter) — sent when the agent is idle", "Queue (Ctrl+Enter) — sent when the agent is idle") : shortcutLabel("Send (⌘Enter)", "Send (Ctrl+Enter)");
   // Only touch the title when it changes; the tooltip helper observes title mutations.

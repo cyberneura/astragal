@@ -609,7 +609,9 @@ and `chat_window.rs` widens and restores the window. It is not created in small.
   never started. The queue is put on hold, and an item is returned to the queue only when the agent has not accepted it (`turnStarted` has not arrived)
   (a turn that ended with a Codex error notification after being accepted may already have run the command, and resending it on Resume would run it twice).
   `turnStarted` is a host callback added to the Beckwell copy (for Claude, a successful write to stdin; for Codex, the
-  `turn/start` response). The terminal sharing scope is taken at the moment it is actually sent.
+  `turn/start` response). This holds for text sent directly from the input field too, and when the agent process exits
+  (`agent_exit`) or is replaced (`restart`) before accepting it (CYBERNEURA-DEV-1777). It goes to the queue, not back to the input field, where the user
+  may already be typing the next message. The terminal sharing scope is taken at the moment it is actually sent.
   Stop (`interrupt`) and New chat / restart (`restart`; recovery after Codex's Stop also goes through here) set `queueHeld`,
   which is cleared by Resume or a direct send from the input field. It is also cleared when queuing onto an empty queue. While items remain (and it is not on hold),
   direct sends are not sent but appended to the end (so they do not overtake earlier instructions). If an item could not be sent (e.g. the cwd is unknown with Follow), it is put back at the head and the queue is put on hold

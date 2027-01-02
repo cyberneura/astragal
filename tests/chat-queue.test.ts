@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { canDispatch, createQueued, mergeUp, rowsFor, takeNext, MERGE_SEPARATOR } from "../src/chat/queue.ts";
+import { canDispatch, createQueued, mergeUp, returnToQueue, rowsFor, takeNext, MERGE_SEPARATOR } from "../src/chat/queue.ts";
 
 const idle = { queued: 1, held: false, busy: false, ready: true, running: true, starting: false };
 
@@ -28,6 +28,14 @@ test("mergeUp appends a message to the one above and keeps ids unique", () => {
   assert.deepEqual(queue.map((entry) => entry.text), [`a${MERGE_SEPARATOR}b`, ""]);
   assert.equal(mergeUp(queue, 1), true);
   assert.deepEqual(queue.map((entry) => entry.text), [`a${MERGE_SEPARATOR}b`]);
+});
+
+test("returnToQueue puts an unsent message first and holds the queue", () => {
+  const state = { queue: [createQueued("next")], queueHeld: false };
+  returnToQueue(state, "unsent");
+  assert.deepEqual(state.queue.map((entry) => entry.text), ["unsent", "next"]);
+  assert.equal(state.queueHeld, true);
+  assert.equal(canDispatch({ ...idle, queued: state.queue.length, held: state.queueHeld }), false);
 });
 
 test("rowsFor grows with lines and stops at six", () => {

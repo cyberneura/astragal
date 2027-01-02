@@ -139,7 +139,9 @@ queued above the input and sent automatically, oldest first, each time the agent
 finishes a turn. Until a queued message is sent you can edit it in place, append
 it to the message above (↑), or remove it (×). **Stop** and **New chat** hold the
 queue so it does not start by itself; click **Resume** in the queue header, or
-send a message directly, to continue. The queue belongs to the terminal tab and is
+send a message directly, to continue. A message the agent never accepted (it could
+not be written, or the agent exited first) is put back at the head of the held
+queue. The queue belongs to the terminal tab and is
 not saved when the tab is closed. Terminal context is shared when each queued
 message is actually sent, not when it was queued.
 Chat controls use icons: a speech bubble for chat, a paper plane for Send, a square
