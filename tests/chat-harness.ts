@@ -12,6 +12,9 @@ let active = 0;
 (window as any).pastes = []; (window as any).sent = []; (window as any).stops = [];
 (window as any).changeDirectory = (path: string) => { context.feed(new TextEncoder().encode(`\x1b]7;file://${path}\x07`)); };
 (window as any).changeTerminal = () => { context.input(); };
+// Set to "fail" to make agent_write fail, or to "hang" to keep it from finishing
+(window as any).writes = "ok";
+(window as any).exitAgent = (id: number) => emit("agent_exit", { id, code: 1 });
 mockWindows("main");
 function message(id: number, data: unknown) { return emit("agent_event", { id, line: JSON.stringify(data) }); }
 mockIPC(async (cmd, args: any) => {
@@ -20,6 +23,10 @@ mockIPC(async (cmd, args: any) => {
   if (cmd === "agent_stop") { (window as any).stops.push(args.id); return; }
   if (cmd !== "agent_write") return;
   const data = JSON.parse(args.line);
+  const startsTurn = data.type === "user" || data.method === "turn/start";
+  if (startsTurn && (window as any).writes === "fail") throw "write failed";
+  if (startsTurn && (window as any).writes === "hang") return new Promise(() => {});
+  if (startsTurn && (window as any).writes === "reject") { setTimeout(() => message(args.id, { id: data.id, error: { message: "rejected" } }), 0); return; }
   (window as any).requests.push(data);
   if (data.type === "control_request") return;
   if (data.type === "user") {

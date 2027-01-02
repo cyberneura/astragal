@@ -34,6 +34,13 @@ export function takeNext(queue: QueuedMessage[]): string | null {
   return null;
 }
 
+// Keeps a message that was not sent: first in line, and on hold until Resume instead of
+// being retried in a loop.
+export function returnToQueue(state: { queue: QueuedMessage[]; queueHeld: boolean }, text: string): void {
+  state.queue.unshift(createQueued(text));
+  state.queueHeld = true;
+}
+
 // `held` is set by Stop and New chat: the queue waits for Resume (or a message
 // sent directly from the input) instead of starting as soon as the turn ends.
 export type DispatchState = {

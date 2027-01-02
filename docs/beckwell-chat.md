@@ -63,6 +63,7 @@ reads are requested.
 
 `tests/chat-harness.html` runs the actual pane with mocked Tauri IPC under Vite.
 It supplies synthetic safe and excluded turns, exercises both protocols, and
-exposes sent messages and paste operations for browser assertions. It is not
+exposes sent messages and paste operations for browser assertions. Set `writes` to
+`"fail"`, `"hang"` or (Codex only) `"reject"` and call `exitAgent(id)` to check messages the agent never accepted. It is not
 included in production build inputs. Native window resizing must be verified in
 Tauri separately.
