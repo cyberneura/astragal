@@ -477,13 +477,11 @@ fn create_terminal(
 
     let config = &app_state.config.config;
     let mut cmd = shell_command(&config.shell, launch.as_ref(), start_dir.clone());
-    // The OSC 133 boundaries are used by the chat's sharing scope and the Down command suggestions
-    // (command-suggest.ts), both only in main, and to notice finished commands (activity.rs)
-    let wants_boundaries = config.notifications.follows_commands()
-        || (window.label() == "main"
-            && (config.agent_chat.enabled || config.command_suggest.enabled));
+    // The OSC 133 boundaries are always wanted: moving between prompts and Copy Last Output
+    // (command-marks.ts) cannot be turned off. They are also used to notice finished commands (activity.rs), and
+    // in main by the chat's sharing scope and the Down command suggestions (command-suggest.ts)
     let mut integration = None;
-    if wants_boundaries && launch.as_ref().and_then(|l| l.exec.as_ref()).is_none() {
+    if launch.as_ref().and_then(|l| l.exec.as_ref()).is_none() {
         integration = shell_integration::install(&mut cmd, &config.shell).unwrap_or_else(|e| {
             // Better a plain shell than none (a full disk, say)
             eprintln!("astragal: failed to set up the shell integration: {e}");

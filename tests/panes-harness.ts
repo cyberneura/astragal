@@ -78,7 +78,7 @@ mockIPC(
 (window as any).exitShell = (id: number) => emit("terminal-exit", { tab_id: id });
 (window as any).emitOut = output;
 // What choosing Copy Last Output in a menu sends. The text ends up in window.copied
-(window as any).copyFromMenu = () => emit("copy-last-output");
+(window as any).copyFromMenu = (sentAt = Date.now()) => emit("copy-last-output", sentAt);
 (window as any).answer = (id: number, text = "Done.") =>
   [
     { type: "assistant", message: { content: [{ type: "text", text }] } },

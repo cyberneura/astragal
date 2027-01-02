@@ -1092,6 +1092,8 @@ function copySelection(): boolean {
   return true;
 }
 
+const COPY_REQUEST_LIFETIME_MS = 3000;
+
 /** Copy the output of the last finished command in the active tab (command-marks.ts) */
 async function copyLastOutput(): Promise<void> {
   const session = activeTab()?.session;
@@ -1370,7 +1372,12 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
     console.error("Failed to subscribe to the tab activity events:", e);
   }
   try {
-    await getCurrentWebviewWindow().listen("copy-last-output", () => void copyLastOutput());
+    await getCurrentWebviewWindow().listen<number>("copy-last-output", ({ payload }) => {
+      // Late if the page was suspended (copy_output.rs)
+      if (Date.now() - payload < COPY_REQUEST_LIFETIME_MS) {
+        void copyLastOutput();
+      }
+    });
   } catch (e) {
     console.error("Failed to subscribe to the copy-last-output event:", e);
   }

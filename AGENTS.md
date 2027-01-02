@@ -192,7 +192,8 @@ Design invariants:
 - Every marker is called for each line that leaves a full scrollback. Keep markers only for prompts and the last output
 - `reset` (RIS) replaces xterm's buffer without disposing its markers, so they are dropped by hand
 - The clipboard is written in Rust (arboard): the webview's Clipboard API needs a key press or click in the page, and a
-  menu item is neither. The menus mean the terminal window that had the focus last (`track_focus`)
+  menu item is neither. The menus mean the terminal window that had the focus last (`track_focus`). macOS may have
+  suspended its page, so a request that arrives late is dropped rather than replacing a newer clipboard
 - `pnpm test:command-marks` runs the real xterm without a page. `tests/panes-harness.html` covers the keys
   (`window.copyFromMenu()` stands in for the menus). **Not yet verified on a real machine**: the menu items, the clipboard, and
   which window the tray menu means
@@ -293,7 +294,7 @@ With `terminal.new_tab_directory: current` a tab starts in the directory of the 
 - **Found in Rust, on the thread that reads the pty** (`activity.rs`), not in the front end. macOS suspends the page of a
   window that has been hidden for some minutes, and the popover is hidden most of the time. `TerminalContext` reads the same
   OSC 133 marks for the agent chat; the two are independent
-- With the defaults every zsh tab gets the integration now, in the popover too. `/etc/zshrc` of macOS runs while `ZDOTDIR`
+- Every zsh tab gets the integration, in the popover too, whatever the settings (Copy Last Output needs it). `/etc/zshrc` of macOS runs while `ZDOTDIR`
   points at the integration's temporary directory and sets `HISTFILE` from it, so `.zshrc` moves it back; without that the
   history would be deleted with the tab. Not for `-e` tabs, so only their bells are noticed
 - The dot: `tab-activity` goes to the front end, which marks the tab unless it is in the group on screen, and `render()` takes the
@@ -577,7 +578,7 @@ and `chat_window.rs` widens and restores the window. It is not created in small.
 - `agent_chat` is enabled by default, but just opening it does not send terminal output. On every send
   `TerminalContext.snapshot` picks the last N completed turns, and then whole turns are excluded by the blacklist.
   Excluded turns are not backfilled with older turns. The blacklist in the settings is only additions
-- `shell_integration.rs` passes a temporary ZDOTDIR to main's interactive zsh, which reads the user's dotfiles
+- `shell_integration.rs` passes a temporary ZDOTDIR to the interactive zsh, which reads the user's dotfiles
   and then emits OSC 133 A/C/D and the OSC 7 cwd. The original dotfiles are not edited.
   In shells whose boundaries are unknown, history is not guessed and sent. `-e` is out of scope
 - Raw output is read across split UTF-8 / OSC boundaries. Incomplete turns and turns exceeding 131,072 UTF-16 code units
@@ -681,12 +682,11 @@ Down at an empty shell prompt sends the recent completed turns to a provider and
 (`command_suggest`, off by default). Design premises:
 
 - **Down is taken only when `TerminalContext.atPrompt && !dirty`** (OSC 133 A seen and nothing typed since;
-  `canSuggest`). That needs `shell_integration.rs`, so in practice only main's zsh. After typing or Up
+  `canSuggest`). That needs `shell_integration.rs`, so in practice only zsh. After typing or Up
   (`dirty`), Down goes to the shell as history navigation; it is also left alone in the alternate buffer.
   It is caught in the capture phase on `document`, only when the target is the active session's textarea
   (not the search bar, Ask AI or the chat input), and not while composing with an IME (`compositionstart` / keyCode 229).
-  It is initialized from `main.ts` only (small has no OSC 133 boundaries). `create_terminal` installs the shell
-  integration when `agent_chat.enabled || command_suggest.enabled`.
+  It is initialized from `main.ts` only (the popover has no suggestions).
   A line put into zsh's editor by `print -z` / `zle-line-init` is not seen (no xterm input), so it looks empty
 - **It never executes.** The reply is pasted with `terminal.paste()` and no Enter. `parse_reply` in `command_suggest.rs`
   rejects multi-line replies and control characters (a newline is Enter in a pty). It is pasted only if the same tab

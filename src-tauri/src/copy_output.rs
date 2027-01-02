@@ -4,10 +4,12 @@
 //! which has to pick a window, and the writing to the clipboard.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WindowEvent};
 
-/// Event that asks one window to copy from its active tab
+/// Event that asks one window to copy from its active tab. The payload is the time in milliseconds since 1970: macOS
+/// suspends the page of a window hidden for long, and a copy made when it wakes up would replace a newer clipboard
 const REQUESTED_EVENT: &str = "copy-last-output";
 
 /// Id of the tray menu item
@@ -46,7 +48,10 @@ pub fn request(app: &AppHandle) {
         .small_was_last
         .load(Ordering::Relaxed);
     let label = if small { "small" } else { "main" };
-    if let Err(e) = app.emit_to(label, REQUESTED_EVENT, ()) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64);
+    if let Err(e) = app.emit_to(label, REQUESTED_EVENT, now) {
         eprintln!("astragal: failed to request the last output: {e}");
     }
 }
