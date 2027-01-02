@@ -1,7 +1,7 @@
 {
   "name": "astragal",
   "private": true,
-  "version": "1.17.2",
+  "version": "1.18.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -14,6 +14,7 @@
     "notices": "bash scripts/generate-third-party-notices.sh",
     "test:chat": "node --experimental-strip-types --test tests/chat-context.test.ts tests/chat-queue.test.ts tests/chat-scroll.test.ts tests/chat-resizer.test.ts tests/chat-protocol.test.mjs",
     "test:mouse": "node --experimental-strip-types --test tests/mouse-gate.test.ts",
+    "test:command-marks": "node --experimental-strip-types --test tests/command-marks.test.ts",
     "test:search": "node --experimental-strip-types --test tests/search-long-lines.test.ts tests/search-state.test.mjs",
     "test:settings": "node --experimental-strip-types --test tests/settings-fields.test.ts tests/unsaved-changes.test.ts",
     "test:command-suggest": "node --experimental-strip-types --test tests/command-suggest.test.ts",

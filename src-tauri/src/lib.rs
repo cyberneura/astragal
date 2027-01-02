@@ -7,6 +7,7 @@ mod chat_window;
 mod cli;
 mod command_suggest;
 mod config;
+mod copy_output;
 mod crash_log;
 mod foreground;
 mod mouse_integration;
@@ -1122,7 +1123,10 @@ fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     )
     .checked(mouse_integration::is_enabled(app))
     .build(app)?;
+    let copy_output =
+        MenuItemBuilder::with_id(copy_output::APP_MENU_ID, copy_output::MENU_LABEL).build(app)?;
     let view = SubmenuBuilder::new(app, "View")
+        .item(&copy_output)
         .item(&mouse_integration)
         .separator()
         .item(&PredefinedMenuItem::fullscreen(app, None)?)
@@ -1816,6 +1820,8 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     .checked(mouse_integration::is_enabled(app))
     .build(app)?;
     mouse_integration::register_item(app, mouse_integration.clone());
+    let copy_output =
+        MenuItemBuilder::with_id(copy_output::TRAY_MENU_ID, copy_output::MENU_LABEL).build(app)?;
     let autostart = CheckMenuItemBuilder::with_id("autostart", "Launch at Login")
         .checked(autostart_enabled(app))
         .build(app)?;
@@ -1828,6 +1834,7 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .item(&show_small)
         .item(&toggle)
         .item(&separator)
+        .item(&copy_output)
         .item(&mouse_integration)
         .separator()
         .item(&settings)
@@ -1888,6 +1895,7 @@ fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             // This handler gets every menu event of the app, so this also covers the app menu's item
             update::MENU_ID => update::check(app),
             mouse_integration::TRAY_MENU_ID => mouse_integration::toggle(app),
+            copy_output::TRAY_MENU_ID => copy_output::request(app),
             "autostart" => toggle_autostart(app, &autostart),
             #[cfg(target_os = "macos")]
             "install_cli" => install_cli_command(app),
@@ -2374,6 +2382,7 @@ pub fn run() {
             quit::MENU_ID => app.exit(0),
             APP_MENU_HIDE_ID => hide_all_windows(app),
             mouse_integration::APP_MENU_ID => mouse_integration::toggle(app),
+            copy_output::APP_MENU_ID => copy_output::request(app),
             APP_MENU_ABOUT_ID => {
                 if let Err(e) = show_about_window(app) {
                     eprintln!("astragal: failed to show the about window: {e}");
@@ -2426,6 +2435,7 @@ pub fn run() {
         .manage(agent_process::AgentState::default())
         .manage(chat_window::ChatWindowState::default())
         .manage(mouse_integration::MouseIntegrationState::default())
+        .manage(copy_output::CopyOutputState::default())
         .manage(AppState {
             sessions: Mutex::new(Vec::new()),
             next_tab_id: Mutex::new(0),
@@ -2486,6 +2496,7 @@ pub fn run() {
             .center()
             .build()?;
             hide_on_close(&small_win);
+            copy_output::track_focus(&small_win);
             if small_spec.hide_on_blur {
                 let handle = app.handle().clone();
                 hide_on_blur(&small_win, move || {
@@ -2500,6 +2511,7 @@ pub fn run() {
                 let _ = win.center();
                 let _ = move_to_cursor_monitor(&win);
                 hide_on_close(&win);
+                copy_output::track_focus(&win);
                 if main_spec.hide_on_blur {
                     hide_on_blur(&win, || {});
                 }
@@ -2527,6 +2539,7 @@ pub fn run() {
             app_info,
             mouse_integration::mouse_integration,
             mouse_integration::set_mouse_integration,
+            copy_output::copy_text,
             about_window_ready,
             third_party_notices,
             licenses_window_ready,

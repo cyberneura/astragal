@@ -37,6 +37,7 @@ import {
 } from "./tab-summary";
 import { attachTabTooltip, detachTabTooltip, hideTabTooltip, refreshTabTooltip } from "./tab-tooltip";
 import { initTabDrag } from "./tab-drag";
+import { initNotice, showNotice } from "./notice";
 import { MARK_LABELS, strongerMark } from "./tab-marks";
 import type { TabMark } from "./tab-marks";
 import {
@@ -975,11 +976,11 @@ function setFontSize(size: number) {
  * back is in the normal buffer and is visible as is once the app exits.
  */
 function clearActiveTerminal(): void {
-  const terminal = activeTab()?.session.terminal;
-  if (!terminal || terminal.buffer.active.type === "alternate") {
+  const session = activeTab()?.session;
+  if (!session || session.terminal.buffer.active.type === "alternate") {
     return;
   }
-  terminal.clear();
+  session.marks.clear();
   syncSearchAfterClear();
 }
 
@@ -1091,6 +1092,42 @@ function copySelection(): boolean {
   return true;
 }
 
+/** Copy the output of the last finished command in the active tab (command-marks.ts) */
+async function copyLastOutput(): Promise<void> {
+  const session = activeTab()?.session;
+  if (!session) {
+    return;
+  }
+  const output = session.marks.lastOutput();
+  if (!output) {
+    showNotice("There is no output of a finished command to copy.");
+    return;
+  }
+  try {
+    await invoke("copy_text", { text: output });
+    showNotice("Copied the last output.");
+  } catch (error) {
+    showNotice(`Could not copy the last output: ${String(error)}`, true);
+  }
+}
+
+/**
+ * Cmd+Up / Cmd+Down (Ctrl on Windows): to the previous / next prompt.
+ *
+ * Returns false when the key is not ours: in a full-screen program, in a shell that does not mark its
+ * prompts, and in a text field other than the terminal's (the search bar, Ask AI, the agent chat).
+ */
+function moveToPrompt(e: KeyboardEvent): boolean {
+  const marks = activeTab()?.session.marks;
+  const inOtherField =
+    (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) && !e.target.closest(".xterm");
+  if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || e.shiftKey || e.altKey || e.isComposing || inOtherField || !marks?.canMove) {
+    return false;
+  }
+  marks.move(e.key === "ArrowUp" ? -1 : 1);
+  return true;
+}
+
 /**
  * Windows shortcuts (matching Windows Terminal).
  *
@@ -1146,6 +1183,10 @@ function handleWindowsKeydown(e: KeyboardEvent): void {
     return;
   }
 
+  if (moveToPrompt(e)) {
+    consume(e);
+    return;
+  }
   if (!e.shiftKey) {
     const fontSize = activeTab()?.session.terminal.options.fontSize ?? appConfig.font.size;
     if (e.key === "=" || e.key === "+" || e.code === "NumpadAdd") {
@@ -1193,6 +1234,10 @@ function handleWindowsKeydown(e: KeyboardEvent): void {
       consume(e);
       copySelection();
       break;
+    case "KeyO":
+      consume(e);
+      void copyLastOutput();
+      break;
   }
 }
 
@@ -1216,6 +1261,10 @@ function handleKeydown(e: KeyboardEvent) {
     movePaneFocus(paneDirection);
     return;
   }
+  if (!e.ctrlKey && moveToPrompt(e)) {
+    e.preventDefault();
+    return;
+  }
   const fontSize = activeTab()?.session.terminal.options.fontSize ?? appConfig.font.size;
 
   const bracketStep = bracketTabStep(e);
@@ -1231,6 +1280,9 @@ function handleKeydown(e: KeyboardEvent) {
   } else if (e.key === "k" && !e.shiftKey) {
     e.preventDefault();
     clearActiveTerminal();
+  } else if ((e.key === "o" || e.key === "O") && e.shiftKey) {
+    e.preventDefault();
+    void copyLastOutput();
   } else if (e.key === "i" && !e.shiftKey) {
     e.preventDefault();
     openAi();
@@ -1270,6 +1322,7 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
   ui.newTabButton.title = `New tab (${shortcutLabel("⌘T", "Ctrl+Shift+T")})`;
   initCloseConfirm(focusActive);
   initSearch(ui.terminalsContainer, () => activeTab()?.session);
+  initNotice(ui.terminalsContainer);
   initAi(ui.terminalsContainer, config.ai_enabled, () => activeTab()?.session);
   initTabSummary(config.tab_summary, ui.tabContainer.closest("#tab-bar"), () => activeTabId);
   void initRemoteDrop(ui.terminalsContainer, () => activeTab()?.session, activatePaneAt);
@@ -1315,6 +1368,11 @@ export async function initTabs(ui: TabElements, config: AppConfig): Promise<void
     });
   } catch (e) {
     console.error("Failed to subscribe to the tab activity events:", e);
+  }
+  try {
+    await getCurrentWebviewWindow().listen("copy-last-output", () => void copyLastOutput());
+  } catch (e) {
+    console.error("Failed to subscribe to the copy-last-output event:", e);
   }
   try {
     await getCurrentWebviewWindow().listen<DisplayConfig>("display-config-changed", ({ payload }) => {

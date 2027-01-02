@@ -789,9 +789,10 @@ html, body {
   background: #3a4a6b;
 }
 
-/* ── Next-command suggestion (↓, CYBERNEURA-DEV-1393) ─────────────────────── */
+/* ── Next-command suggestion (↓, CYBERNEURA-DEV-1393) and notice.ts ─────────────────────── */
 
-#command-suggest-status {
+#command-suggest-status,
+#terminal-notice {
   position: absolute;
   right: calc(var(--pane-right, 0%) + 12px);
   bottom: calc(var(--pane-bottom, 0%) + 12px);
@@ -809,11 +810,18 @@ html, body {
   -webkit-user-select: text;
 }
 
-#command-suggest-status[hidden] {
+/* Over the suggestion status when both are shown */
+#terminal-notice {
+  z-index: 11;
+}
+
+#command-suggest-status[hidden],
+#terminal-notice[hidden] {
   display: none;
 }
 
-#command-suggest-status.error {
+#command-suggest-status.error,
+#terminal-notice.error {
   color: #ff8a85;
 }
 

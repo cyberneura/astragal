@@ -186,6 +186,9 @@ jobs:
       - name: Test the mouse integration toggle
         run: pnpm test:mouse
 
+      - name: Test moving between prompts and copying the last output
+        run: pnpm test:command-marks
+
       - name: Test searching long wrapped lines
         run: pnpm test:search
 

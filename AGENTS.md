@@ -30,6 +30,7 @@ Japanese stays only where it is data: test inputs for CJK width, full-width text
 | `src/tab-summary.ts` / `src-tauri/src/tab_summary.rs` | Automatic generation of tab names and summaries (when to send and display / launching the provider and shaping the reply. Disabled by default) |
 | `src/command-suggest.ts` / `src/command-suggest-state.ts` / `src-tauri/src/command_suggest.rs` | Down at an empty prompt suggests the next command (key handling and pasting / the pure checks / the prompt and reply parsing. Disabled by default) |
 | `src/remote-drop.ts` / `src-tauri/src/remote_drop.rs` | Dropping files onto a tab running ssh to send them with scp (drop zone and confirmation dialog / interpreting the ssh argv and building scp arguments) |
+| `src/command-marks.ts` / `src/notice.ts` / `src-tauri/src/copy_output.rs` | Moving between prompts and Copy Last Output (the rows of OSC 133 as xterm markers / the short message in the pane's corner / the menu items, which window they mean, and the clipboard) |
 | `src/mouse-integration.ts` / `src/mouse-gate.ts` / `src-tauri/src/mouse_integration.rs` | Mouse integration ON / OFF (tab bar button, View menu, tray menu / the gatekeeper that stops xterm's mouse reports / app-wide state and menu check marks) |
 | `src/pane-layout.ts` | Split panes: the grid size from the breakpoints and which session goes in which slot (pure; tested by `pnpm test:panes`). `tabs.ts` applies it to the DOM |
 | `src/visible-renderers.ts` / `src/webgl.ts` | Drawing with WebGL: which terminals get it (pure; tested by `pnpm test:renderers`) / turning the xterm addon on and off for one terminal |
@@ -171,6 +172,30 @@ Design invariants:
   `.bak`, unreadable files, symlinks). The pure front-end helpers are tested by `pnpm test:settings`.
   **Not yet verified on a real machine** (as of 2026-11-17). This host has no GTK .so files and cargo test cannot link, so
   config.rs and settings.rs were extracted into a temporary crate and run there
+
+## Moving between prompts and Copy Last Output (CYBERNEURA-DEV-1769)
+
+`src/command-marks.ts` handles OSC 133 in **xterm's parser** and puts markers on the rows. `chat/context.ts` and
+`activity.rs` parse the same sequences from the bytes and know nothing about rows; leave the three separate.
+
+- "Previous" and "next" are counted from the row at the top of the view, so a prompt that is already visible
+  below it is a stop too. At the ends nothing moves, and the key is still taken. Without any prompt, and in the alternate buffer, the key
+  is not taken (Windows: Ctrl+Up reaches the program. macOS: xterm sends nothing for Cmd+arrow anyway)
+- Erasing the screen (CSI J: Ctrl+L, `clear`) and Cmd+K dispose the markers there, and zsh does not print A again for
+  the prompt it redraws. A handler of CSI J runs before xterm's and moves the prompt being shown and the start of the running output to
+  the top of the screen. Clear through `CommandMarks.clear`, not `terminal.clear`
+- Positions are characters into a whole line, not columns: reflow moves a marker with its row, but not a column
+- zsh prints `%` and a row of spaces after output without a final newline, before D. Only the default bold, inverse
+  `%` / `#` is left out of the copy; a PROMPT_EOL_MARK of the user's own is copied
+- What a `precmd` hook of the user's own prints comes before D (ours is registered last), so it counts as output.
+  Blank lines at the end are dropped for that reason
+- Every marker is called for each line that leaves a full scrollback. Keep markers only for prompts and the last output
+- `reset` (RIS) replaces xterm's buffer without disposing its markers, so they are dropped by hand
+- The clipboard is written in Rust (arboard): the webview's Clipboard API needs a key press or click in the page, and a
+  menu item is neither. The menus mean the terminal window that had the focus last (`track_focus`)
+- `pnpm test:command-marks` runs the real xterm without a page. `tests/panes-harness.html` covers the keys
+  (`window.copyFromMenu()` stands in for the menus). **Not yet verified on a real machine**: the menu items, the clipboard, and
+  which window the tray menu means
 
 ## Key bindings
 

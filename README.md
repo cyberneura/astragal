@@ -49,6 +49,11 @@ tab summaries and suggestions are off by default.
 - Cmd+K clears the active tab's screen and scrollback, keeping the line you are typing
   (the same as Clear Buffer in iTerm2). It does nothing while a full-screen program such
   as vim or less is showing; the scrollback is still there once you leave it
+- Cmd+Up and Cmd+Down scroll to the previous and next prompt, so you can get back to the start of a long
+  output. Cmd+Shift+O, or Copy Last Output in the View menu and in the menu bar icon's menu, copies the output of the
+  last finished command, without the prompt and the command line. A line that wraps on the screen is copied
+  as one line. The menu copies from the window you used last. Both work in zsh, and in shells that print
+  OSC 133 marks (fish does); elsewhere, and in full-screen programs such as vim, Cmd+Up and Cmd+Down do nothing
 - New tabs start in your home directory, or in the directory of the tab you open them from with
   `terminal.new_tab_directory: current`. From a tab connected with ssh it is the local directory. On
   Windows the directory is known only when the shell reports it (OSC 7)
@@ -293,6 +298,8 @@ too, with these differences:
   | Cmd+F (search) | Ctrl+Shift+F |
   | Cmd+G / Cmd+Shift+G (next / previous match) | F3 / Shift+F3 (while the search bar is open) |
   | Cmd+K (clear screen and scrollback) | Ctrl+Shift+K |
+  | Cmd+Up / Cmd+Down (previous / next prompt) | Ctrl+Up / Ctrl+Down, only where the shell prints OSC 133 marks. Otherwise they go to the program |
+  | Cmd+Shift+O (copy the last command's output) | Ctrl+Shift+O |
   | Cmd+I (Ask AI) | Ctrl+Shift+I |
   | Cmd+= / Cmd+- / Cmd+0 (font size) | Ctrl+= / Ctrl+- / Ctrl+0 |
   | Cmd+C / Cmd+V | Ctrl+Shift+C / Ctrl+Shift+V. Ctrl+C copies when text is selected (otherwise it interrupts), Ctrl+V pastes |
