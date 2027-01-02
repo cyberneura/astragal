@@ -2,6 +2,7 @@
 // the Tauri IPC mocked. Serve the repository with vite and open /tests/panes-harness.html.
 // window.setArea(width, height) resizes the terminal area across the breakpoints, and
 // window.applyDisplay({ font, theme, panes }) sends what a Settings save sends.
+// window.lastInput is what a tab sent to its shell last.
 // With ?chat the agent chat is on. Its agent never answers until window.answer(processId) is called.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
@@ -51,8 +52,12 @@ mockIPC(
         setTimeout(() => output(id, `\x1b[32mshell ${id}\x1b[0m $ `), 50);
         return id;
       }
+      case "copy_text":
+        (window as any).copied = args.text;
+        return;
       case "write_stdin": {
         const text = new TextDecoder().decode(Uint8Array.from(atob(args.data), (c) => c.charCodeAt(0)));
+        (window as any).lastInput = { tabId: args.tabId, text };
         await output(args.tabId, text === "\r" ? `\r\nshell ${args.tabId} $ ` : text);
         return;
       }
@@ -72,6 +77,8 @@ mockIPC(
 
 (window as any).exitShell = (id: number) => emit("terminal-exit", { tab_id: id });
 (window as any).emitOut = output;
+// What choosing Copy Last Output in a menu sends. The text ends up in window.copied
+(window as any).copyFromMenu = (sentAt = Date.now()) => emit("copy-last-output", sentAt);
 (window as any).answer = (id: number, text = "Done.") =>
   [
     { type: "assistant", message: { content: [{ type: "text", text }] } },

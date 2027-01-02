@@ -1,4 +1,5 @@
 import { TerminalContext } from "./chat/context";
+import { CommandMarks } from "./command-marks";
 import type { AgentChatConfig } from "./chat/pane";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -47,6 +48,8 @@ export interface Session {
   links: IDisposable;
   /** Registration as a Mouse integration ON / OFF target (mouse-integration.ts). Removed when the tab is closed */
   mouse: IDisposable;
+  /** Where the prompts and the last command's output are (command-marks.ts) */
+  marks: CommandMarks;
   closeOnExit: boolean;
   /** Whether this tab has ever received user input. Used to decide whether to close it on exit */
   userInteracted: boolean;
@@ -253,6 +256,7 @@ export async function startSession(
   // activeVersion only accepts a version that has been registered, so this must follow loadAddon.
   terminal.loadAddon(new Unicode11Addon());
   terminal.unicode.activeVersion = "11";
+  const marks = new CommandMarks(terminal);
 
   terminal.open(element);
   // xterm has not registered its mouse event listeners until after open()
@@ -279,6 +283,7 @@ export async function startSession(
     search,
     links,
     mouse,
+    marks,
     closeOnExit: config.terminal.close_on_exit,
     userInteracted: false,
     exited: false,
@@ -367,6 +372,7 @@ export async function closeSession(session: Session): Promise<void> {
   closedSessions.add(session.id);
   session.links.dispose();
   session.mouse.dispose();
+  session.marks.dispose();
   session.terminal.dispose();
   await invoke("close_terminal", { tabId: session.id }).catch(console.error);
 }

@@ -574,13 +574,6 @@ impl Default for NotificationsConfig {
     }
 }
 
-impl NotificationsConfig {
-    /// Whether the start and end of commands matter, which takes the shell integration
-    pub fn follows_commands(&self) -> bool {
-        self.mark_finished_commands || self.notify_long_command_seconds > 0
-    }
-}
-
 /// Where a new tab starts (`terminal.new_tab_directory`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1443,12 +1436,13 @@ mod tests {
         assert_eq!(default_config.notify_long_command_seconds, 20);
 
         let marks_only = parse("notifications:\n  notify_long_command_seconds: 0\n").notifications;
-        assert!(marks_only.follows_commands());
+        assert!(marks_only.mark_finished_commands);
+        assert_eq!(marks_only.notify_long_command_seconds, 0);
         let off = parse(
             "notifications:\n  notify_long_command_seconds: 0\n  mark_finished_commands: false\n",
         )
         .notifications;
-        assert!(!off.follows_commands());
+        assert!(!off.mark_finished_commands);
         assert!(off.mark_bells && off.notify_bells);
     }
 

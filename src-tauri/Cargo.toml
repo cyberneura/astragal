@@ -44,6 +44,8 @@ tauri-plugin-updater = { version = "2.14.1", default-features = false, features 
 # Ask AI (ai.rs). Matches the version tauri already pulls in, and uses the OS's TLS
 # (Security.framework on macOS, SChannel on Windows)
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
+# Copy Last Output from a menu (copy_output.rs). Without the default features: no images
+arboard = { version = "3.6", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Already in the tree through tao; used to see ⌘Q before the menu does (src/quit.rs).

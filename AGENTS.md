@@ -30,6 +30,7 @@ Japanese stays only where it is data: test inputs for CJK width, full-width text
 | `src/tab-summary.ts` / `src-tauri/src/tab_summary.rs` | Automatic generation of tab names and summaries (when to send and display / launching the provider and shaping the reply. Disabled by default) |
 | `src/command-suggest.ts` / `src/command-suggest-state.ts` / `src-tauri/src/command_suggest.rs` | Down at an empty prompt suggests the next command (key handling and pasting / the pure checks / the prompt and reply parsing. Disabled by default) |
 | `src/remote-drop.ts` / `src-tauri/src/remote_drop.rs` | Dropping files onto a tab running ssh to send them with scp (drop zone and confirmation dialog / interpreting the ssh argv and building scp arguments) |
+| `src/command-marks.ts` / `src/notice.ts` / `src-tauri/src/copy_output.rs` | Moving between prompts and Copy Last Output (the rows of OSC 133 as xterm markers / the short message in the pane's corner / the menu items, which window they mean, and the clipboard) |
 | `src/mouse-integration.ts` / `src/mouse-gate.ts` / `src-tauri/src/mouse_integration.rs` | Mouse integration ON / OFF (tab bar button, View menu, tray menu / the gatekeeper that stops xterm's mouse reports / app-wide state and menu check marks) |
 | `src/pane-layout.ts` | Split panes: the grid size from the breakpoints and which session goes in which slot (pure; tested by `pnpm test:panes`). `tabs.ts` applies it to the DOM |
 | `src/visible-renderers.ts` / `src/webgl.ts` | Drawing with WebGL: which terminals get it (pure; tested by `pnpm test:renderers`) / turning the xterm addon on and off for one terminal |
@@ -172,6 +173,31 @@ Design invariants:
   **Not yet verified on a real machine** (as of 2026-11-17). This host has no GTK .so files and cargo test cannot link, so
   config.rs and settings.rs were extracted into a temporary crate and run there
 
+## Moving between prompts and Copy Last Output (CYBERNEURA-DEV-1769)
+
+`src/command-marks.ts` handles OSC 133 in **xterm's parser** and puts markers on the rows. `chat/context.ts` and
+`activity.rs` parse the same sequences from the bytes and know nothing about rows; leave the three separate.
+
+- "Previous" and "next" are counted from the row at the top of the view, so a prompt that is already visible
+  below it is a stop too. At the ends nothing moves, and the key is still taken. Without any prompt, and in the alternate buffer, the key
+  is not taken (Windows: Ctrl+Up reaches the program. macOS: xterm sends nothing for Cmd+arrow anyway)
+- Erasing the screen (CSI J: Ctrl+L, `clear`) and Cmd+K dispose the markers there, and zsh does not print A again for
+  the prompt it redraws. A handler of CSI J runs before xterm's and moves the prompt being shown and the start of the running output to
+  the top of the screen. Clear through `CommandMarks.clear`, not `terminal.clear`
+- Positions are characters into a whole line, not columns: reflow moves a marker with its row, but not a column
+- zsh prints `%` and a row of spaces after output without a final newline, before D. Only the default bold, inverse
+  `%` / `#` is left out of the copy; a PROMPT_EOL_MARK of the user's own is copied
+- What a `precmd` hook of the user's own prints comes before D (ours is registered last), so it counts as output.
+  Blank lines at the end are dropped for that reason
+- Every marker is called for each line that leaves a full scrollback. Keep markers only for prompts and the last output
+- `reset` (RIS) replaces xterm's buffer without disposing its markers, so they are dropped by hand
+- The clipboard is written in Rust (arboard): the webview's Clipboard API needs a key press or click in the page, and a
+  menu item is neither. The menus mean the terminal window that had the focus last (`track_focus`). macOS may have
+  suspended its page, so a request that arrives late is dropped rather than replacing a newer clipboard
+- `pnpm test:command-marks` runs the real xterm without a page. `tests/panes-harness.html` covers the keys
+  (`window.copyFromMenu()` stands in for the menus). **Not yet verified on a real machine**: the menu items, the clipboard, and
+  which window the tray menu means
+
 ## Key bindings
 
 Cmd shortcuts are caught by bubbling on `document`. xterm does not pass keys with Cmd
@@ -268,7 +294,7 @@ With `terminal.new_tab_directory: current` a tab starts in the directory of the 
 - **Found in Rust, on the thread that reads the pty** (`activity.rs`), not in the front end. macOS suspends the page of a
   window that has been hidden for some minutes, and the popover is hidden most of the time. `TerminalContext` reads the same
   OSC 133 marks for the agent chat; the two are independent
-- With the defaults every zsh tab gets the integration now, in the popover too. `/etc/zshrc` of macOS runs while `ZDOTDIR`
+- Every zsh tab gets the integration, in the popover too, whatever the settings (Copy Last Output needs it). `/etc/zshrc` of macOS runs while `ZDOTDIR`
   points at the integration's temporary directory and sets `HISTFILE` from it, so `.zshrc` moves it back; without that the
   history would be deleted with the tab. Not for `-e` tabs, so only their bells are noticed
 - The dot: `tab-activity` goes to the front end, which marks the tab unless it is in the group on screen, and `render()` takes the
@@ -552,7 +578,7 @@ and `chat_window.rs` widens and restores the window. It is not created in small.
 - `agent_chat` is enabled by default, but just opening it does not send terminal output. On every send
   `TerminalContext.snapshot` picks the last N completed turns, and then whole turns are excluded by the blacklist.
   Excluded turns are not backfilled with older turns. The blacklist in the settings is only additions
-- `shell_integration.rs` passes a temporary ZDOTDIR to main's interactive zsh, which reads the user's dotfiles
+- `shell_integration.rs` passes a temporary ZDOTDIR to the interactive zsh, which reads the user's dotfiles
   and then emits OSC 133 A/C/D and the OSC 7 cwd. The original dotfiles are not edited.
   In shells whose boundaries are unknown, history is not guessed and sent. `-e` is out of scope
 - Raw output is read across split UTF-8 / OSC boundaries. Incomplete turns and turns exceeding 131,072 UTF-16 code units
@@ -656,12 +682,11 @@ Down at an empty shell prompt sends the recent completed turns to a provider and
 (`command_suggest`, off by default). Design premises:
 
 - **Down is taken only when `TerminalContext.atPrompt && !dirty`** (OSC 133 A seen and nothing typed since;
-  `canSuggest`). That needs `shell_integration.rs`, so in practice only main's zsh. After typing or Up
+  `canSuggest`). That needs `shell_integration.rs`, so in practice only zsh. After typing or Up
   (`dirty`), Down goes to the shell as history navigation; it is also left alone in the alternate buffer.
   It is caught in the capture phase on `document`, only when the target is the active session's textarea
   (not the search bar, Ask AI or the chat input), and not while composing with an IME (`compositionstart` / keyCode 229).
-  It is initialized from `main.ts` only (small has no OSC 133 boundaries). `create_terminal` installs the shell
-  integration when `agent_chat.enabled || command_suggest.enabled`.
+  It is initialized from `main.ts` only (the popover has no suggestions).
   A line put into zsh's editor by `print -z` / `zle-line-init` is not seen (no xterm input), so it looks empty
 - **It never executes.** The reply is pasted with `terminal.paste()` and no Enter. `parse_reply` in `command_suggest.rs`
   rejects multi-line replies and control characters (a newline is Enter in a pty). It is pasted only if the same tab
