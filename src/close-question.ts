@@ -10,6 +10,8 @@ export interface RunningCommand {
 export interface ChatActivity {
   busy: boolean;
   queued: number;
+  /** The input has text that was not sent */
+  draft: boolean;
 }
 
 export interface CloseQuestion {
@@ -34,6 +36,23 @@ export function closeQuestion(running: RunningCommand | null, chat: ChatActivity
         : `${chat.queued} queued chat messages have not been sent.`,
     );
   }
+  if (chat?.draft) {
+    reasons.push("The agent chat has an unsent draft.");
+  }
   const [first, ...details] = reasons;
   return first === undefined ? null : { title: `${first} Close this tab?`, details };
+}
+
+/**
+ * Why a tab whose shell has exited must not close by itself, or null if its chat has nothing to lose
+ * (CYBERNEURA-DEV-1771). Reads on from "keeping this tab open because".
+ */
+export function chatKeepsTab(chat: ChatActivity | null): string | null {
+  if (chat?.busy) {
+    return "its agent chat is still working";
+  }
+  if (chat && chat.queued > 0) {
+    return "its agent chat has queued messages";
+  }
+  return chat?.draft ? "its agent chat has an unsent draft" : null;
 }

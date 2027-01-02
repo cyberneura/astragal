@@ -235,6 +235,11 @@ exit uses. A new user action that closes a tab must call `requestCloseTab`.
   with `-e` always counts until it exits, since its shell usually replaces itself with the command. Not seen:
   background jobs, shell builtins such as `read`, a program started with `exec` (OSC 133 could tell, but would then
   ask at every prompt after `exec zsh`, which no longer emits it), and anything on Windows (ConPTY), where only the chat is checked
+- `agentChatActivity` is what both the question and the shell's exit go by. On exit `chatKeepsTab` keeps the tab while the
+  chat is answering, has queued messages or a draft (CYBERNEURA-DEV-1771), with one line in the terminal saying why. It
+  applies with `confirm_close: false` too, since the chat was not what the user ended, and nothing closes the tab later: the
+  answer that just arrived is what it was kept for. Anything else the chat holds only in the tab belongs in `ChatActivity`.
+  With Follow on, queued messages wait (held) after the exit: there is no terminal directory to follow any more
 - The dialog keeps the id of the tab it asks about, and `closeTab` dismisses it when that tab goes away
 - It is a modal `<dialog>`, but keydown still bubbles to `document`, so the key handlers in `tabs.ts` return while
   `isCloseConfirmOpen()`. Cmd+W is still swallowed there, or it would reach Close Window in the app menu

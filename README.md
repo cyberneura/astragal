@@ -61,8 +61,8 @@ tab summaries and suggestions are off by default.
   time, or turn off any of these, under Notifications in Settings or `notifications` in the config file.
   Commands are followed in zsh, and in shells that print OSC 133 marks; elsewhere, and in tabs opened with `astragal -e`, only bells work
 - Closing a tab (Cmd+W or ×) asks first when a command is still running in it (`"vim" is still
-  running. Close this tab?`), or when its agent chat is answering or has queued messages. A tab
-  waiting at the shell prompt closes at once. Turn it off with `terminal.confirm_close: false`.
+  running. Close this tab?`), or when its agent chat is answering or has queued messages or
+  an unsent draft. Otherwise a tab waiting at the shell prompt closes at once. Turn it off with `terminal.confirm_close: false`.
   On Windows only the agent chat is checked, since the running command cannot be detected
 - Cmd+Q asks before quitting (every terminal session ends with the app): a "Quit Astragal?"
   sheet opens on the main window, and Quit or a second Cmd+Q quits. Quit Astragal in the app menu,
@@ -333,10 +333,12 @@ terminal:
   # Close the tab when its shell process exits. Set to false to keep the tab
   # open, so the output stays on screen and can be copied.
   # A shell that exits before you type anything in that tab keeps its tab either
-  # way, so a shell that fails to start stays readable.
+  # way, so a shell that fails to start stays readable. So does a tab whose agent
+  # chat is answering, has queued messages or has an unsent draft, also with
+  # confirm_close off. It does not close on its own later; close it when you are done.
   close_on_exit: true
   # Ask before closing a tab where a command is still running, or whose agent chat
-  # is answering or has queued messages.
+  # is answering, has queued messages or has an unsent draft.
   confirm_close: true
   # Where a new tab starts: home, or current for the directory of the tab you open it from.
   new_tab_directory: home

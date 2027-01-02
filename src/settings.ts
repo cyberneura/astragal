@@ -186,15 +186,15 @@ const SECTIONS: Section[] = [
       {
         path: "terminal.close_on_exit",
         label: "Close the tab when the shell exits",
-        help: "Turn off to keep the tab open so the output can still be read and copied.",
+        help: "Turn off to keep the tab open so the output can still be read and copied. A tab whose agent chat is answering or has unsent messages stays open either way.",
         kind: "checkbox",
       },
       {
         path: "terminal.confirm_close",
         label: "Ask before closing a busy tab",
         help: IS_MAC
-          ? "Asks when a command is still running, or the tab's agent chat is answering or has queued messages. A tab at the shell prompt closes without asking."
-          : "Asks when the tab's agent chat is answering or has queued messages. Running commands cannot be detected on Windows.",
+          ? "Asks when a command is still running, or the tab's agent chat is answering or has unsent messages. Otherwise a tab at the shell prompt closes without asking."
+          : "Asks when the tab's agent chat is answering or has unsent messages. Running commands cannot be detected on Windows.",
         kind: "checkbox",
       },
       {
