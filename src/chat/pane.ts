@@ -310,7 +310,7 @@ export function syncAgentChat(): void {
 export function agentChatActivity(session: Session): ChatActivity | null {
   const c = conversations.get(session.id);
   // A turn the agent refused is neither busy nor back in the queue until `afterIdle` runs
-  return c ? { busy: c.busy || c.inFlight !== null, queued: c.queue.length } : null;
+  return c ? { busy: c.busy || c.inFlight !== null, queued: c.queue.length, draft: c.draft.trim() !== "" } : null;
 }
 export function closeAgentChat(session: Session): void {
   const c = conversations.get(session.id); if (!c) return;

@@ -93,10 +93,11 @@ pub(crate) const CONFIG_TEMPLATE: &str = r##"# Astragal config file
 #   # Close the tab when its shell process exits. Set to false to keep the tab
 #   # open, so the output stays on screen and can be copied.
 #   # A shell that exits before you type anything in that tab keeps its tab
-#   # either way, so a shell that fails to start stays readable.
+#   # either way, so a shell that fails to start stays readable. So does a tab
+#   # whose agent chat is answering or has queued messages or an unsent draft.
 #   close_on_exit: true
 #   # Ask before closing a tab where a command is still running, or whose agent
-#   # chat is answering or has queued messages.
+#   # chat is answering or has queued messages or an unsent draft.
 #   confirm_close: true
 #   # Where a new tab starts: home, or current for the directory of the tab you
 #   # open it from.

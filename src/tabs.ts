@@ -26,7 +26,7 @@ import { IS_WINDOWS, shortcutLabel } from "./platform";
 import { closeAi, initAi, openAi, syncAiWithActiveTab } from "./ai";
 import { cancelCommandSuggest } from "./command-suggest";
 import { askToClose, dismissCloseConfirm, initCloseConfirm, isCloseConfirmOpen } from "./close-confirm";
-import { closeQuestion } from "./close-question";
+import { chatKeepsTab, closeQuestion } from "./close-question";
 import type { RunningCommand } from "./close-question";
 import { initRemoteDrop } from "./remote-drop";
 import {
@@ -291,6 +291,12 @@ async function openTab(target: TabCreationTarget, launch?: LaunchInfo, source?: 
   // Since a tab is now being added, remove that notice.
   clearEmptyNotice();
   setSessionExitHandler(session, () => {
+    // The chat lives only in its tab and runs on without the shell. Nobody asked to close the chat, so
+    // this does not depend on confirm_close. The tab then stays until the user closes it
+    const kept = chatKeepsTab(agentChatActivity(session));
+    if (kept) {
+      return kept;
+    }
     closeTab(session.id);
     // If the window becomes empty because of an automatic close, the shell's output disappears with it and
     // there is no telling what happened. However the close check (whether there was input) is built, a silent
@@ -299,6 +305,7 @@ async function openTab(target: TabCreationTarget, launch?: LaunchInfo, source?: 
     if (groups.length === 0) {
       showEmptyNotice();
     }
+    return null;
   });
   renderTabBar();
   if (activate) {

@@ -2,9 +2,11 @@
 // the Tauri IPC mocked. Serve the repository with vite and open /tests/panes-harness.html.
 // window.setArea(width, height) resizes the terminal area across the breakpoints, and
 // window.applyDisplay({ font, theme, panes }) sends what a Settings save sends.
+// With ?chat the agent chat is on. Its agent never answers until window.answer(processId) is called.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import { initTabs } from "../src/tabs";
+import { initAgentChat } from "../src/chat/pane";
+import { getActiveSession, initTabs } from "../src/tabs";
 import type { AppConfig } from "../src/terminal";
 
 const config: AppConfig = {
@@ -21,6 +23,11 @@ const config: AppConfig = {
   panes: { column_breakpoints: [1100], row_breakpoints: [800] },
   home_directory: "/tmp",
 } as unknown as AppConfig;
+
+const withChat = new URLSearchParams(location.search).has("chat");
+config.agent_chat.enabled = withChat;
+// window.config.terminal.confirm_close = false etc. apply to what happens next
+(window as any).config = config;
 
 let nextId = 1;
 const log: string[] = [];
@@ -52,6 +59,10 @@ mockIPC(
       case "running_command":
         // window.running = { name: "vim" } makes every tab busy; Cmd+W and × then ask
         return (window as any).running ?? null;
+      case "agent_reset":
+        return { highestId: 0, generation: 1 };
+      case "agent_start":
+        return { cwd: args.cwd };
       default:
         return null;
     }
@@ -61,6 +72,11 @@ mockIPC(
 
 (window as any).exitShell = (id: number) => emit("terminal-exit", { tab_id: id });
 (window as any).emitOut = output;
+(window as any).answer = (id: number, text = "Done.") =>
+  [
+    { type: "assistant", message: { content: [{ type: "text", text }] } },
+    { type: "result", subtype: "success", result: text, duration_ms: 500, num_turns: 1 },
+  ].reduce((sent, data) => sent.then(() => emit("agent_event", { id, line: JSON.stringify(data) })), Promise.resolve());
 // What Rust sends for a finished command ("finished" / "failed"), a bell ("bell") and a clicked notification
 (window as any).activity = (id: number, kind: string) => emit("tab-activity", { tab_id: id, kind });
 (window as any).reveal = (id: number) => emit("reveal-tab", id);
@@ -96,5 +112,8 @@ window.addEventListener("load", async () => {
     },
     config,
   );
+  if (withChat) {
+    await initAgentChat(config, getActiveSession);
+  }
   (window as any).ready = true;
 });

@@ -52,8 +52,8 @@ export interface Session {
   userInteracted: boolean;
   /** Whether the shell's exit has been handled. Handled only once even if the exit notice arrives twice */
   exited: boolean;
-  /** Called when the shell exits. Registered with setSessionExitHandler */
-  onExit?: () => void;
+  /** Closes the tab when the shell exits, or says why it stays. Registered with setSessionExitHandler */
+  onExit?: () => string | null;
 }
 
 const DEFAULT_THEME: ITheme = {
@@ -330,18 +330,20 @@ function handleExit(session: Session): void {
   }
   session.exited = true;
   if (!session.closeOnExit || !session.userInteracted) {
-    writeExitNotice(session, session.closeOnExit);
+    // Do not say "kept because it received no input". What is detected is onKey and paste;
+    // IME conversions and mouse reports only flow through onData and are not caught.
+    writeExitNotice(session, session.closeOnExit ? "so the output stays readable" : null);
     return;
   }
-  session.onExit?.();
+  const kept = session.onExit?.();
+  if (kept) {
+    writeExitNotice(session, `because ${kept}`);
+  }
 }
 
-function writeExitNotice(session: Session, keptOpen: boolean): void {
-  // Do not say "kept because it received no input". What is detected is onKey and paste;
-  // IME conversions and mouse reports only flow through onData and are not caught.
-  const notice = keptOpen
-    ? "[Process exited; keeping this tab open so the output stays readable]"
-    : "[Process exited]";
+/** @param kept Why the tab stays although close_on_exit is on */
+function writeExitNotice(session: Session, kept: string | null): void {
+  const notice = kept ? `[Process exited; keeping this tab open ${kept}]` : "[Process exited]";
   session.terminal.write(`\r\n\x1b[33m${notice}\x1b[0m\r\n`);
 }
 
@@ -351,8 +353,10 @@ function writeExitNotice(session: Session, keptOpen: boolean): void {
  * The exit can arrive before registration (a command that ends immediately), but at that point nobody
  * could have typed yet, so handleExit takes the branch that keeps the tab, and nothing needs to be picked up here.
  * If the close condition is changed to something other than input, recovering missed exits is needed here.
+ *
+ * @param onExit Closes the tab and returns null, or returns why it stays (shown in the exit notice)
  */
-export function setSessionExitHandler(session: Session, onExit: () => void): void {
+export function setSessionExitHandler(session: Session, onExit: () => string | null): void {
   session.onExit = onExit;
 }
 
