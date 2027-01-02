@@ -3,5 +3,5 @@
   "identifier": "settings",
   "description": "The Settings window edits the config file through the app's own settings_* commands and closes itself",
   "windows": ["settings"],
-  "permissions": ["core:default", "core:window:allow-close"]
+  "permissions": ["core:default", "core:window:allow-close", "core:window:allow-destroy"]
 }
